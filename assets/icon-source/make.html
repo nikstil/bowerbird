@@ -1,0 +1,51 @@
+<!doctype html><meta charset="utf-8"><body><script>
+// The icon: sketch 96, "Chip plate". A bowerbird looking back over its wing with a bit of data in its beak,
+// white on a plate with the same clipped corner as the chip.
+// Three drawings of it: full from 64 px up, wider cuts for 32 to 48, and the head and chip up close for 16 to 24.
+const BLUE = '#2866ff', CHIP = '#63e6ff', WHITE = '#ffffff';
+const d = p => 'M' + p.map(q => q.join(' ')).join('L') + 'Z';
+const poly = (p, fill, x = '') => `<path d="${d(p)}" fill="${fill}" ${x}/>`;
+const chip = (x, y, s) => poly([[-s * .18, -s / 2], [s / 2, -s / 2], [s / 2, s / 2], [-s / 2, s / 2], [-s / 2, -s * .18]], CHIP, `transform="translate(${x} ${y}) rotate(-16)"`);
+// the white bird: eye and beak line cut through to the plate
+const bird = m => `<mask id="b" maskUnits="userSpaceOnUse" x="-500" y="-500" width="2000" height="2000">${m.parts.map(p => poly(p, '#fff')).join('')}${poly(m.eye, '#000')}`
+  + (m.beak ? `<path d="M450 90L449 346" stroke="#000" stroke-width="${m.beak}" fill="none"/>` : '') + (m.pupil ? poly(m.pupil, '#fff') : '') + (m.gap ? '<path d="' + m.gap + '" stroke="#000" stroke-width="76" fill="none"/>' : '')
+  + `</mask><rect x="-500" y="-500" width="2000" height="2000" fill="${WHITE}" mask="url(#b)"/>` + chip(...m.chip);
+// the plate: a square with its top left corner clipped, edge to edge for the small sizes so it stays crisp
+const mark = (m, edge, k, x, y) => { const a = edge, b = 1000 - edge, plate = [[a + 300, a], [b, a], [b, b], [a, b], [a, a + 300]];
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000" width="1024" height="1024"><clipPath id="p">${poly(plate, '#000')}</clipPath>${poly(plate, BLUE)}<g clip-path="url(#p)"><g transform="translate(${x} ${y}) scale(${k})">${bird(m)}</g></g></svg>`; };
+
+const full = mark({
+  parts: [
+    [[132, 372], [464, 346], [442, 236], [232, 252], [430, 138], [520, 84], [646, 74], [884, 30], [722, 156], [928, 186], [724, 262], [736, 372], [764, 404], [520, 369], [214, 429]],
+    [[800, 443], [892, 546], [756, 748], [560, 850], [430, 838], [178, 974], [262, 860], [52, 866], [306, 730], [640, 744], [300, 694], [110, 690], [288, 612], [712, 652], [284, 570], [84, 512], [254, 490], [676, 558], [240, 458], [520, 403]]],
+  eye: [[486, 164], [632, 150], [604, 214], [516, 212]], pupil: [[566, 161], [589, 184], [566, 207], [543, 184]], beak: 28, chip: [222, 260, 118] }, 20, .8, 128, 120);
+const mid = mark({
+  parts: [
+    [[128, 368], [472, 342], [446, 232], [226, 252], [430, 132], [520, 80], [646, 70], [900, 22], [724, 156], [944, 188], [724, 266], [738, 372], [764, 402], [520, 364], [218, 430]],
+    [[806, 450], [900, 552], [756, 752], [560, 856], [426, 842], [172, 984], [262, 862], [40, 868], [312, 718], [700, 732], [292, 650], [86, 620], [262, 550], [700, 592], [240, 468], [520, 412]]],
+  eye: [[476, 152], [652, 138], [616, 228], [514, 230]], pupil: [[566, 154], [596, 184], [566, 214], [536, 184]], beak: 42, chip: [214, 262, 156] }, 0, .84, 96, 92);
+const small = mark({
+  parts: [
+    [[100, 340], [486, 340], [462, 252], [200, 266], [430, 110], [660, 56], [960, 20], [766, 186], [968, 232], [748, 300], [770, 420], [980, 640], [900, 1200], [130, 1200], [300, 830], [70, 690], [470, 560], [486, 430], [222, 440]]],
+  eye: [[490, 130], [672, 112], [634, 256], [516, 260]], pupil: null, beak: 0, chip: [196, 274, 236] }, 0, 1.03, -40, 190);
+
+const pick = n => n <= 24 ? small : n <= 48 ? mid : full;
+(async () => {
+  const out = {}, made = {};
+  const load = async svg => { const i = new Image(); i.src = 'data:image/svg+xml;base64,' + btoa(svg); await i.decode(); return i; };
+  for (const n of [16, 20, 24, 32, 40, 48, 64, 96, 128, 256, 512]) {
+    const c = document.createElement('canvas'); c.width = c.height = n; const x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(await load(pick(n)), 0, 0, n, n);
+    made[n] = c; out[n] = c.toDataURL('image/png').split(',')[1];
+  }
+  // for checking: every size on dark and light, and the small ones blown up so each pixel shows
+  const s = document.createElement('canvas'); s.width = 1500; s.height = 1160; const x = s.getContext('2d');
+  [['#1c1d22', 0], ['#eef0f4', 580]].forEach(([bg, top]) => {
+    x.imageSmoothingEnabled = true; x.fillStyle = bg; x.fillRect(0, top, 1500, 580);
+    let at = 20; for (const n of [256, 128, 96, 64, 48, 40, 32, 24, 20, 16]) { x.drawImage(made[n], at, top + 20); at += n + 22; }
+    x.imageSmoothingEnabled = false; at = 20; for (const [n, k] of [[48, 5], [32, 7], [24, 9], [20, 11], [16, 13]]) { x.drawImage(made[n], at, top + 310, n * k, n * k); at += n * k + 26; }
+  });
+  out.sheet = s.toDataURL('image/png').split(',')[1];
+  out.svg = full;
+  await fetch('http://127.0.0.1:8792/', { method: 'POST', mode: 'no-cors', body: JSON.stringify(out) });
+})();
+</script>

@@ -1,0 +1,17 @@
+target/
+
+# Sounds of your own, used in place of the ones in assets/sounds (see build.rs).
+assets/sounds.local/
+
+# The screen tests need a computer set up in a certain way; only the made-up Firefox folder that two unit tests read is kept.
+tests/*
+!tests/make-firefox.mjs
+!tests/data/
+tests/data/*
+!tests/data/firefox/
+
+# Drafts of the icon.
+assets/icon-source/sketches/
+
+# Notes about this computer.
+DEV.local.md
