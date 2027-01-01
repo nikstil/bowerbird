@@ -259,7 +259,11 @@ impl Search {
                 }
             }
             if place == TOOLS {
-                for i in a.tool_items() {
+                // The ones you use most first.
+                let most = a.most_used();
+                let mut tools = a.tool_items();
+                tools.sort_by_key(|i| most.iter().position(|m| i.id.strip_prefix("tool:") == Some(*m)).unwrap_or(usize::MAX));
+                for i in tools {
                     let t = i.text.clone();
                     l.push(self.of(a, &i, t, 0.0));
                 }
@@ -384,7 +388,13 @@ impl Search {
                 if !self.words.iter().all(|w| word_start(&n, w)) {
                     return None;
                 }
-                h.score = 14.0 + if n == self.words.join(" ") { 9.0 } else { 0.0 };
+                // What you open more often comes first.
+                let often = crate::tools::ALL
+                    .iter()
+                    .find(|t| t.1 == h.title)
+                    .and_then(|t| a.s.tool_uses.get(t.0))
+                    .map_or(0.0, |n| (*n as f32).min(8.0) * 0.2);
+                h.score = 14.0 + often + if n == self.words.join(" ") { 9.0 } else { 0.0 };
                 Some(h)
             }));
         }
@@ -559,7 +569,9 @@ impl Search {
             hit("Your year", "A square for every day", "grid-3x3", 0.0, |a| a.open_year()),
             hit("Check-up", "Finds broken links, missing pictures and double names", "list-checks", 0.0, |a| a.open_checkup()),
             hit("What changed", "Notes that changed today and before", "history", 0.0, |a| a.open_changed()),
-            hit("Sky of notes", "Every note as a star, with its links", "orbit", 0.0, |a| a.open_sky(None)),
+            hit("Sky of notes", "All your notes and their links, in ten looks", "orbit", 0.0, |a| a.open_sky(None)),
+            hit("The order of the menu", "Put the categories in your own order", "arrow-up-down", 0.0, |a| a.arrange_menu()),
+            hit("Fly over your map", "First person, with the keys or a controller", "map", 0.0, |a| a.open_tool("flyover")),
             hit("Day plan", "Today as hours, and your timetable", "calendar-clock", 0.0, |a| a.open_plan(None)),
             hit("Focus", "A study timer, with your week", "timer", 0.0, |a| a.open_focus(None)),
             hit("Colours", "A palette from any picture", "palette", 0.0, |a| a.open_colours(None)),

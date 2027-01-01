@@ -36,6 +36,8 @@ pub struct Os {
     /// In tests: what the next question for a file answers.
     pub answer: Vec<String>,
     pub bar: Option<ITaskbarList3>,
+    /// In tests: the keys that are held down.
+    pub held: Vec<i32>,
     /// The computer that tests play with.
     pub pc: crate::pc::Pretend,
 }
@@ -44,6 +46,10 @@ fn wide(s: &str) -> HSTRING {
 }
 
 impl Os {
+    /// Whether a key is held down right now, by the number Windows gives it.
+    pub fn down(&self, key: i32) -> bool {
+        if self.real { unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(key) < 0 } } else { self.held.contains(&key) }
+    }
     /// Opens a file, folder, program or address, like a double-click would.
     pub fn open(&mut self, target: &str, args: &str) -> bool {
         self.log.push(format!("open {target} {args}").trim().to_string());

@@ -422,6 +422,11 @@ impl Note {
             text: fold(&self.text),
         })
     }
+    /// Whether all of these words, in small letters, are somewhere in it.
+    pub fn says(&self, words: &[String]) -> bool {
+        let low = self.low();
+        words.iter().all(|w| low.text.contains(w.as_str()) || low.name.contains(w.as_str()))
+    }
     fn dates(&self, now: i64) -> Arc<Dates> {
         let day = now.div_euclid(DAY);
         let mut kept = self.dates.lock().unwrap();

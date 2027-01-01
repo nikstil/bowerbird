@@ -12,6 +12,7 @@ use tiny_skia::{
 /// The drawing is made on a sheet this large, whatever the size it's painted at.
 pub const SHEET: (f32, f32) = (1600.0, 900.0);
 const KEPT: &str = "Files/World/Drawn map.json";
+const MADE: &str = "Files/World/Drawn map.jpg";
 
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize, Default)]
 pub enum Kind {
@@ -205,6 +206,17 @@ fn extras(map: &mut Pixmap, lines: &[Line], at: Transform) {
         }
     }
 }
+
+/// The land of the map in the notes, if it's the one that was drawn here in the natural look: its colours, its heights, and whether it's walled.
+/// (Any other map is only a picture.)
+pub fn drawn_land(json: &std::path::Path, scale: f32) -> Option<(Px, Vec<u64>, bool)> {
+    let Kept::Styled { natural: true, walled, lines, scars, .. } = serde_json::from_slice(&fs::read(json).ok()?).ok()? else { return None };
+    let all: Vec<Line> = lines.into_iter().chain(scars).collect();
+    let (px, fours) = crate::terrain::raise(&all, scale, walled)?;
+    Some((px, fours, walled))
+}
+/// Where the drawing is kept, and the picture that's made of it.
+pub const DRAWN: (&str, &str) = (KEPT, MADE);
 
 /// The natural look, with what's drawn over it.
 pub fn natural(lines: &[Line], scale: f32, walled: bool) -> Option<Px> {

@@ -1,16 +1,23 @@
 //! The section Tools: the study timer, the calendar, colours from pictures, and your fonts.
-use crate::{app::*, base::*, boxes::Options, focus::spent, home::*, ui::*};
+use crate::{app::*, base::*, boxes::Options, focus::spent, home::*, stars::Part, ui::*};
 
 pub const TOOLS: &str = "Tools";
 /// The page of Google's assistant: its name as a tile and as a page, and its address.
 pub const GEMINI: &str = "tool:gemini";
 const GEMINI_AT: &str = "https://gemini.google.com/app";
+/// The sky, opened on the part of your notes where you are.
+pub const SKIES: [(&str, &str); 4] = [
+    ("sky:World", "Only your world: its places, people and events, and what ties them together."),
+    ("sky:School", "Only your studies: your classes and what they have in common."),
+    ("sky:Projects", "Only your projects, and the notes they lean on."),
+    ("sky:Days", "Your days and loose notes, and what they're about."),
+];
 /// Its name, its title, its icon, its painting with its colours, and what it does.
 /// The tool whose page has this name.
 pub fn key_named(view: &str) -> Option<&'static str> {
     ALL.iter().map(|t| t.0).find(|k| *k == view)
 }
-const ALL: [(&str, &str, &str, &str, usize, &str); 114] = [
+pub const ALL: [(&str, &str, &str, &str, usize, &str); 114] = [
     (
         "psd",
         "Look inside a PSD",
@@ -160,7 +167,7 @@ const ALL: [(&str, &str, &str, &str, usize, &str); 114] = [
         "orbit",
         "aurora",
         1,
-        "Your notes as a star chart. Each kind has its own drawing, and links run between the stars, so you see what isn't linked yet.",
+        "All your notes as one picture that grows with them: trails in a night sky, a city, a library, an airport and six more looks.",
     ),
     (
         "times",
@@ -325,6 +332,11 @@ const ALL: [(&str, &str, &str, &str, usize, &str); 114] = [
 
 impl App {
     pub fn tool_item(&self, which: &str) -> Option<Item> {
+        // The sky on one part of your notes.
+        if let Some((key, text)) = SKIES.iter().find(|s| s.0 == which) {
+            let sky = self.tool_item("sky")?;
+            return Some(Item { id: format!("tool:{key}"), what: What::Tool(key), text: text.to_string(), ..sky });
+        }
         let t = ALL.iter().find(|t| t.0 == which)?;
         Some(Item {
             section: TOOLS.into(),
@@ -334,7 +346,7 @@ impl App {
         })
     }
     pub fn tool_items(&self) -> Vec<Item> {
-        ALL.iter().filter_map(|t| self.tool_item(t.0)).map(|i| Item { fixed: true, ..i }).collect()
+        crate::groups::in_order().into_iter().filter_map(|k| self.tool_item(k)).map(|i| Item { fixed: true, ..i }).collect()
     }
     /// What a tool wants to say right now, in a word or two on its tile.
     pub fn live_word(&mut self, which: &str) -> Option<String> {
@@ -382,10 +394,11 @@ impl App {
         self.open_web(&std::rc::Rc::new(page), None);
     }
     pub fn open_tool(&mut self, which: &str) {
-        if self.s.tools_used.insert(which.into()) {
-            self.s.dirty = true;
-        }
-        match which {
+        let (tool, part) = which.split_once(':').map_or((which, None), |w| (w.0, Part::ALL.into_iter().find(|p| p.name() == w.1)));
+        self.s.tools_used.insert(tool.into());
+        *self.s.tool_uses.entry(tool.into()).or_default() += 1;
+        self.s.dirty = true;
+        match tool {
             "gemini" => self.open_gemini(),
             "browser" => self.open_browser(),
             "snip" => self.snip(),
@@ -473,7 +486,7 @@ impl App {
             "ambient" => self.open_ambient(false),
             "time" => self.open_time(),
             "plan" => self.open_plan(None),
-            "sky" => self.open_sky(None),
+            "sky" => self.open_sky_on(part, None),
             "times" => self.open_times(None),
             "quick" => self.quick_bar(),
             "mini" => {
@@ -768,10 +781,13 @@ impl App {
                 };
                 info.buttons = vec![button("Look through them", None, act(|a| a.open_checkup()))];
             }
-            "sky" => {
-                let (n, l) = self.sky_count();
-                info.meta = format!("{}, {}", amount(n, "note"), amount(l, "link"));
-                info.buttons = vec![button("Open", None, act(|a| a.open_sky(None)))];
+            t if t.starts_with("sky") => {
+                if t == "sky" {
+                    let (n, l) = self.sky_count();
+                    info.meta = format!("{}, {}", amount(n, "note"), amount(l, "link"));
+                }
+                let t = t.to_string();
+                info.buttons = vec![button("Open", None, act(move |a| a.open_tool(&t)))];
             }
             "times" => {
                 let l = self.time_lines();

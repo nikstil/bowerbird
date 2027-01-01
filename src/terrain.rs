@@ -3,6 +3,7 @@
 //! instead one temperate stretch of a far larger world, shut in by ice to the north and south and by storms to the east and west.
 use crate::cartography::{Kind, Line, SHEET, path, roughen};
 use crate::pics::Px;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use tiny_skia::{LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, StrokeDash, Transform};
 
 type Rgb = [f32; 3];
@@ -211,6 +212,17 @@ fn glass(sx: f32, sy: f32, from: (f32, f32)) -> Rgb {
 
 /// The drawing as a picture, `scale` times the sheet's size.
 pub fn paint(lines: &[Line], scale: f32, walled: bool) -> Option<Px> {
+    Some(make(lines, scale, walled, false)?.0)
+}
+/// The same land to move through: its colours as they are without any light or clouds, and for every point four numbers of 16 bits: how high
+/// it is, how much water, how much cloud stands over it, and how much wood.
+pub fn raise(lines: &[Line], scale: f32, walled: bool) -> Option<(Px, Vec<u64>)> {
+    make(lines, scale, walled, true)
+}
+pub fn four(v: [f32; 4]) -> u64 {
+    v.iter().enumerate().fold(0, |all, (i, v)| all | ((v.clamp(0.0, 1.0) * 65535.0) as u64) << (i * 16))
+}
+fn make(lines: &[Line], scale: f32, walled: bool, flat: bool) -> Option<(Px, Vec<u64>)> {
     let (w, h) = ((SHEET.0 * scale) as usize, (SHEET.1 * scale) as usize);
     let at = Transform::from_scale(scale, scale);
     let mut white = Paint { anti_alias: true, ..Default::default() };
@@ -301,6 +313,7 @@ pub fn paint(lines: &[Line], scale: f32, walled: bool) -> Option<Px> {
         (-(d / 24.0).powi(2)).exp()
     };
     let mut px = vec![0u8; w * h * 4];
+    let fours: Vec<AtomicU64> = if flat { (0..w * h).map(|_| AtomicU64::new(0)).collect() } else { vec![] };
     rows(&mut px, w * 4, |y, line| {
         for x in 0..w {
             let i = y * w + x;
@@ -315,6 +328,7 @@ pub fn paint(lines: &[Line], scale: f32, walled: bool) -> Option<Px> {
             let white_land = if walled { smooth(64.0, 52.0, from_wall) } else { smooth(66.0, 70.0, icy) };
             let (cloud, near) = if walled { storm(sx, sy) } else { (0.0, 0.0) };
             let c = cover[i];
+            let mut wood = 0.0;
             // The sea: shallow round the coasts, deep and faintly ridged further out.
             let sea = (c < 1.0).then(|| {
                 let shelf = (1.0 - 1.9 * fbm(sx / 105.0, sy / 105.0, 4, 25)).clamp(0.4, 2.2);
@@ -412,7 +426,9 @@ pub fn paint(lines: &[Line], scale: f32, walled: bool) -> Option<Px> {
                 let long = (n[0] * n[0] + n[1] * n[1] + 1.0).sqrt();
                 const SUN: Rgb = [-0.55, -0.62, 0.56];
                 let lit = (n[0] * SUN[0] + n[1] * SUN[1] + n[2] * SUN[2]) / long;
-                let shade = (1.0 + (lit - SUN[2]) * 0.85).clamp(0.55, 1.4);
+                let shade = if flat { 1.0 } else { (1.0 + (lit - SUN[2]) * 0.85).clamp(0.55, 1.4) };
+                let snowed = smooth(line_of_snow - 0.05, line_of_snow + 0.05, e);
+                wood = smooth(0.44, 0.70, wet + blot * 0.3) * smooth(71.0, 60.0, cold) * (1.0 - smooth(0.34, 0.5, e)) * (1.0 - snowed);
                 g = [g[0] * shade, g[1] * shade, g[2] * shade];
                 let ice = mix([222.0, 232.0, 241.0], [246.0, 249.0, 251.0], 0.5 + fbm(sx / 24.0, sy / 24.0, 5, 35) * 1.4);
                 let scar = wastes.data()[i * 4 + 3] as f32 / 255.0;
@@ -437,7 +453,15 @@ pub fn paint(lines: &[Line], scale: f32, walled: bool) -> Option<Px> {
                 (None, Some(s)) => s,
                 (None, None) => [0.0; 3],
             };
-            if near > 0.0 {
+            if flat {
+                // The ice walls stand up from the sea, with a steep face.
+                let plates = 0.025 * fbm(sx / 21.0, sy / 21.0, 4, 38);
+                let wall = if walled { (0.34 + plates) * smooth(52.0, 45.0, from_wall) } else { 0.004 * frozen };
+                let e = if c > 0.0 { height[i] * c } else { 0.0 };
+                let scar = if wastes.data()[i * 4 + 3] > 0 { 0.0 } else { 1.0 };
+                let water = (1.0 - c) * (1.0 - frozen);
+                fours[i].store(four([e.max(wall), water, cloud, wood * c * (1.0 - white_land) * scar]), Relaxed);
+            } else if near > 0.0 {
                 // Heavy water under the storm, then the cloud over everything, ice and all.
                 col = mix(col, [22.0, 32.0, 48.0], near * 0.55);
                 col = mix(col, [8.0, 14.0, 26.0], smooth(0.2, 0.9, storm(sx - 11.0, sy - 13.0).0) * 0.45);
@@ -485,17 +509,41 @@ pub fn paint(lines: &[Line], scale: f32, walled: bool) -> Option<Px> {
         }
     };
     put(&mut px, &over, true);
+    let mut fours: Vec<u64> = fours.into_iter().map(|f| f.into_inner()).collect();
+    if flat {
+        // Rivers run in a valley of their own. How far each point is from one says how deep.
+        let mut bed = Pixmap::new(w as u32, h as u32)?;
+        for l in lines.iter().filter(|l| l.kind == Kind::River && l.points.len() > 1) {
+            if let Some(q) = path(&roughen(&l.points, 9.0, 4, false), false) {
+                bed.stroke_path(&q, &white, &round(1.0), at, None);
+            }
+        }
+        let near = distances(&bed.data().chunks_exact(4).map(|p| p[3] > 90).collect::<Vec<_>>(), w, h);
+        rows(&mut fours, w, |y, line| {
+            for (x, f) in line.iter_mut().enumerate() {
+                let i = y * w + x;
+                let n = |k: u32| (*f >> (k * 16) & 0xffff) as f32 / 65535.0;
+                let far = near[i] / scale;
+                if far > 16.0 || cover[i] < 0.3 {
+                    continue;
+                }
+                let valley = 1.0 - smooth(0.0, 15.0, far);
+                let water = over.data()[i * 4 + 3] as f32 / 255.0;
+                *f = four([n(0) * (1.0 - 0.62 * valley * valley), n(1).max(smooth(0.3, 0.9, water) * 0.34), n(2), n(3) * (1.0 - water)]);
+            }
+        });
+    }
     over.fill(tiny_skia::Color::TRANSPARENT);
     let mut red = Paint { anti_alias: true, ..Default::default() };
     red.set_color_rgba8(150, 58, 44, 235);
-    for l in lines.iter().filter(|l| l.kind == Kind::Border) {
+    for l in lines.iter().filter(|l| l.kind == Kind::Border && !flat) {
         if let Some(q) = path(&l.points, false) {
             let dashed = Stroke { dash: StrokeDash::new(vec![14.0, 9.0], 0.0), ..round(2.6) };
             over.stroke_path(&q, &red, &dashed, at, None);
         }
     }
     put(&mut px, &over, false);
-    Some(Px { px, w: w as u32, h: h as u32 })
+    Some((Px { px, w: w as u32, h: h as u32 }, fours))
 }
 
 #[cfg(test)]

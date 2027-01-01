@@ -1,49 +1,85 @@
-//! The sky of notes: a star atlas drawn from your notes. Every note is a star on a figure, and notes that are linked have a line
-//! between them. Your world has one hemisphere and everything else the other.
+//! The sky of notes: a map of everything you've written. A note has a place of its own on it, and lines show what it's linked with. What it
+//! looks like is up to you: star trails, a city at night, a library and seven more.
 //!
-//! `figures` holds the drawings, `place` finds a place for each star, `chart` draws what's behind them, `loose` finds links that are
-//! still missing, and `page` is where you fly around.
+//! `lay` finds a place for everything in each of the ten themes, `page` is where you fly around, `show` draws it, `extras` has what you can
+//! do with it, and `loose` finds links that are still missing.
 use crate::{app::*, base::*, boxes::*, field::*, gfx::*, pics::*, sounds::Sound, ui::*, vault::*};
-use chart::GOLD;
-use figures::FIGURES;
-use std::{collections::HashMap, rc::Rc};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    rc::Rc,
+};
 
-mod chart;
-mod figures;
+mod extras;
+pub mod lay;
 mod loose;
 mod page;
-mod place;
+mod show;
 
+/// The parts of your notes. Each can be looked at alone.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum Part {
+    World,
+    School,
+    Projects,
+    Days,
+}
+impl Part {
+    pub const ALL: [Part; 4] = [Part::World, Part::School, Part::Projects, Part::Days];
+    pub fn name(self) -> &'static str {
+        match self {
+            Part::World => "World",
+            Part::School => "School",
+            Part::Projects => "Projects",
+            Part::Days => "Days",
+        }
+    }
+    fn of(section: &str) -> Part {
+        match section {
+            "World" => Part::World,
+            "School" => Part::School,
+            "Projects" => Part::Projects,
+            _ => Part::Days,
+        }
+    }
+}
 /// A note, or a name that's linked but has no note yet.
+#[derive(Clone)]
 pub struct Star {
     /// Empty for a name without a note.
     pub path: String,
     pub name: String,
     pub group: usize,
-    pub colour: Colour,
-    /// The stars it has a line to.
+    /// The ones it's linked with.
     pub near: Vec<usize>,
-    /// The note about a whole section, in the middle of it.
+    /// The note about a whole section.
     pub hub: bool,
+    pub words: usize,
+    /// When it was last changed.
+    pub time: i64,
+    /// How many to-dos are open in it.
+    pub todos: usize,
+    pub picture: bool,
 }
 impl Star {
     pub fn ghost(&self) -> bool {
         self.path.is_empty()
     }
+    /// What it's remembered by.
+    fn key(&self) -> String {
+        if self.ghost() { format!("?{}", fold(&self.name)) } else { self.path.clone() }
+    }
 }
+#[derive(Clone)]
 pub struct Group {
     pub name: String,
     pub colour: Colour,
-    pub hub: Option<usize>,
-    /// Which hemisphere it's in, and which figure it is. None stands around the middle.
-    pub half: usize,
-    pub figure: Option<usize>,
+    pub part: Part,
     /// The kind of world note it's for.
     pub kind: Option<&'static Kind>,
-    /// How many stars it has.
+    /// How many it has.
     pub stars: usize,
 }
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Heaven {
     pub stars: Vec<Star>,
     pub groups: Vec<Group>,
@@ -54,26 +90,59 @@ pub struct Heaven {
 pub struct Kept {
     /// How many notes and links there are, and for which state of the notes.
     count: Option<(u64, usize, usize)>,
+    /// When each file was made.
+    made: Rc<HashMap<String, i64>>,
 }
-
-/// What it remembers.
+/// A place on the map you want to come back to.
 #[derive(Clone, Default, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Saved {
+    pub name: String,
+    /// The note it's at, and how close.
+    pub note: String,
+    pub zoom: f32,
+    pub part: String,
+}
+/// What it remembers.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct SkySet {
     /// Pairs that shouldn't be linked. The second is empty for a note that may stay alone.
     pub left: Vec<(String, String)>,
-    /// The place of each note on its figure, so it's still there tomorrow.
-    pub at: std::collections::BTreeMap<String, u16>,
+    /// Which of the ten themes.
+    pub theme: String,
+    /// In which order notes get their place: as they came, by name, by length or by links.
+    pub order: u8,
+    /// Every link shows, not only those of the note you're on.
+    pub lines: bool,
+    /// The small map in the corner.
+    pub mini: bool,
+    pub places: BTreeMap<u8, Saved>,
+    /// When you last looked, and the time before that.
+    pub looked: (i64, i64),
+}
+impl Default for SkySet {
+    fn default() -> SkySet {
+        SkySet { left: vec![], theme: "trails".into(), order: 0, lines: false, mini: true, places: BTreeMap::new(), looked: (0, 0) }
+    }
 }
 
-/// The figure of each kind of thing in a world, in the order of KINDS.
-const KIND_FIGURES: [&str; 8] = ["tower", "wanderer", "banner", "dragon", "key", "comet", "sun", "vase"];
-/// The figures for sections of your own.
-const SPARE: [&str; 3] = ["ship", "whale", "glass"];
-fn tint(figure: usize) -> Colour {
-    let t = FIGURES[figure].tint;
-    rgba((t >> 16) as u8, (t >> 8) as u8, t as u8, 1.0)
+/// The colour of a kind of thing in a world, the same one everywhere.
+pub fn colour_of(kind: Option<&Kind>) -> Colour {
+    KIND_COLOURS[kind.and_then(|k| KINDS.iter().position(|x| x.id == k.id)).unwrap_or(8)]
 }
+/// A number that always belongs to the same name.
+pub fn seed(name: &str) -> u32 {
+    name.bytes().fold(2_166_136_261u32, |h, b| (h ^ u32::from(b)).wrapping_mul(16_777_619))
+}
+const fn hex(c: u32) -> Colour {
+    [(c >> 16 & 255) as f32 / 255.0, (c >> 8 & 255) as f32 / 255.0, (c & 255) as f32 / 255.0, 1.0]
+}
+/// The colour of each kind of thing in a world, in the order of KINDS, and of what has no kind.
+const KIND_COLOURS: [Colour; 9] =
+    [hex(0xF2A93B), hex(0x4FA3FF), hex(0xF0483E), hex(0x2FC98A), hex(0xE6DB62), hex(0x9A78F5), hex(0xFF7A3D), hex(0xF26AA8), hex(0x9DB4CC)];
+/// For sections of your own.
+const SPARE: [Colour; 4] = [hex(0x35C9C2), hex(0xD987FF), hex(0xB7D94C), hex(0xFF9C8A)];
 /// Notes for programs and layouts, not for you.
 fn hidden(path: &str) -> bool {
     path.starts_with("Templates/") || matches!(path, "AGENTS.md" | "CLAUDE.md")
@@ -81,72 +150,61 @@ fn hidden(path: &str) -> bool {
 impl Heaven {
     pub fn of(v: &Vault) -> Heaven {
         let mut h = Heaven::default();
-        let shown = || v.notes.iter().filter(|n| !hidden(n.0));
-        let world = shown().any(|n| v.section_of(n.0).as_deref() == Some("World"));
-        let group = |h: &mut Heaven, name: &str, half: usize, figure: Option<&str>, kind: Option<&'static Kind>| {
-            let figure = figure.map(figures::figure);
-            let colour = figure.map_or(GOLD, tint);
-            h.groups.push(Group { name: name.into(), colour, hub: None, half, figure, kind, stars: 0 });
-            h.groups.len() - 1
-        };
-        // Your world: its rose in the middle, and a figure for each kind of thing around it.
-        let kinds: Vec<usize> = if world {
-            let mid = group(&mut h, "World", 0, None, None);
-            KINDS.iter().zip(KIND_FIGURES).map(|(k, f)| group(&mut h, k.many, 0, Some(f), Some(k))).chain([mid]).collect()
-        } else {
-            vec![]
-        };
-        // Everything else, with a figure for each section.
-        let half = world as usize;
-        let home = group(&mut h, "Home", half, None, None);
-        let mut spare: Vec<&str> = SPARE.to_vec();
-        let mut sections: HashMap<String, usize> = HashMap::new();
-        for name in v.sections.iter().filter(|s| !(world && s.as_str() == "World")).cloned().chain([String::new()]) {
-            let section = (!name.is_empty()).then_some(name.as_str());
-            // Only one that has notes gets a figure.
-            if !shown().any(|n| n.0 != "Home.md" && v.section_of(&owner(v, n.0)).as_deref() == section) {
-                continue;
-            }
-            let figure = match name.as_str() {
-                "Projects" => "dividers",
-                "School" => "owl",
-                "" => "moth",
-                // A section of your own keeps the same one, as long as no other took it.
-                _ => {
-                    if spare.is_empty() {
-                        spare = SPARE.to_vec();
-                    }
-                    spare.remove(crate::paint::seed_of(&name) as usize % spare.len())
-                }
-            };
-            let label = if name.is_empty() { "Your other notes" } else { last(&name) };
-            sections.insert(name.clone(), group(&mut h, label, half, Some(figure), None));
-        }
-        let mut known: HashMap<&str, usize> = HashMap::new();
-        for (path, n) in shown() {
+        // Which group a note belongs to. They come in this order: your world with its kinds, then your other sections.
+        let mut known_groups: HashMap<(String, usize), usize> = HashMap::new();
+        let mut stars: Vec<(usize, usize, Star, (String, usize))> = vec![];
+        for (path, n) in v.notes.iter().filter(|n| !hidden(n.0)) {
             // Files of a note belong to where that note is.
             let section = v.section_of(&owner(v, path)).unwrap_or_default();
             let hub = v.is_index(path) || path == "Home.md";
-            let group = if path == "Home.md" {
-                home
-            } else if world && section == "World" {
-                let kind = v.kind_of(path).and_then(|k| KINDS.iter().position(|x| x.id == k.id)).filter(|_| !hub);
-                kind.map_or(kinds[KINDS.len()], |k| kinds[k])
+            let (place, which) = if section == "World" {
+                (0, v.kind_of(path).and_then(|k| KINDS.iter().position(|x| x.id == k.id)).filter(|_| !hub).unwrap_or(KINDS.len()))
+            } else if section.is_empty() {
+                (900, path.starts_with("Daily/") as usize)
             } else {
-                sections.get(&section).copied().unwrap_or(home)
+                (1 + v.sections.iter().position(|s| *s == section).unwrap_or(800), 0)
             };
-            known.insert(path, h.stars.len());
-            if hub {
-                h.groups[group].hub.get_or_insert(h.stars.len());
-            }
-            let colour = h.groups[group].colour;
-            h.stars.push(Star { path: path.clone(), name: n.name.clone(), group, colour, near: vec![], hub });
+            let star = Star {
+                path: path.clone(),
+                name: n.name.clone(),
+                group: 0,
+                near: vec![],
+                hub,
+                words: n.text.len().saturating_sub(n.body) / 6,
+                time: n.time,
+                todos: n.open(),
+                picture: v.cover_of(path).is_some(),
+            };
+            stars.push((place, which, star, (section, which)));
         }
-        let line = |h: &mut Heaven, a: usize, b: usize| {
-            if a != b && !h.stars[a].near.contains(&b) {
+        let mut order: Vec<(usize, usize, (String, usize))> = stars.iter().map(|s| (s.0, s.1, s.3.clone())).collect();
+        order.sort();
+        order.dedup();
+        for (n, (_, which, key)) in order.into_iter().enumerate() {
+            let (name, colour, kind) = match key.0.as_str() {
+                "World" => (KINDS.get(which).map_or("World", |k| k.many).to_string(), KIND_COLOURS[which.min(8)], KINDS.get(which)),
+                "Projects" => ("Projects".into(), hex(0x5B7CFF), None),
+                "School" => ("School".into(), hex(0x35C2D6), None),
+                "" if which == 1 => ("Daily notes".into(), hex(0xC8D2DE), None),
+                "" => ("Other notes".into(), hex(0xB59CF0), None),
+                s => (last(s).to_string(), SPARE[seed(s) as usize % SPARE.len()], None),
+            };
+            h.groups.push(Group { name, colour, part: Part::of(&key.0), kind, stars: 0 });
+            known_groups.insert(key, n);
+        }
+        let mut known: HashMap<String, usize> = HashMap::new();
+        for (_, _, mut star, key) in stars {
+            star.group = known_groups[&key];
+            known.insert(star.path.clone(), h.stars.len());
+            h.stars.push(star);
+        }
+        let mut seen: HashSet<(usize, usize)> = HashSet::new();
+        let mut line = |h: &mut Heaven, a: usize, b: usize| {
+            let pair = (a.min(b), a.max(b));
+            if a != b && seen.insert(pair) {
                 h.stars[a].near.push(b);
                 h.stars[b].near.push(a);
-                h.lines.push((a.min(b), a.max(b)));
+                h.lines.push(pair);
             }
         };
         let mut ghosts: HashMap<String, usize> = HashMap::new();
@@ -167,17 +225,88 @@ impl Heaven {
                 }
                 let name = last(name).to_string();
                 let j = *ghosts.entry(fold(&name)).or_insert_with(|| {
-                    let (group, colour) = (h.stars[i].group, white(1.0));
-                    h.stars.push(Star { path: String::new(), name, group, colour, near: vec![], hub: false });
+                    let group = h.stars[i].group;
+                    h.stars.push(Star {
+                        path: String::new(),
+                        name,
+                        group,
+                        near: vec![],
+                        hub: false,
+                        words: 0,
+                        time: 0,
+                        todos: 0,
+                        picture: false,
+                    });
                     h.stars.len() - 1
                 });
                 line(&mut h, i, j);
             }
         }
-        for s in &h.stars {
-            h.groups[s.group].stars += 1;
-        }
+        h.count();
         h
+    }
+    fn count(&mut self) {
+        self.groups.iter_mut().for_each(|g| g.stars = 0);
+        for s in &self.stars {
+            self.groups[s.group].stars += 1;
+        }
+    }
+    /// Only some of it.
+    pub fn only(&self, keep: impl Fn(usize) -> bool) -> Heaven {
+        let mut new = vec![usize::MAX; self.stars.len()];
+        let mut h = Heaven { groups: self.groups.clone(), ..Default::default() };
+        for (i, s) in self.stars.iter().enumerate().filter(|s| keep(s.0)) {
+            new[i] = h.stars.len();
+            h.stars.push(s.clone());
+        }
+        for s in &mut h.stars {
+            s.near = s.near.iter().map(|j| new[*j]).filter(|j| *j != usize::MAX).collect();
+        }
+        h.lines = self.lines.iter().map(|l| (new[l.0], new[l.1])).filter(|l| l.0 != usize::MAX && l.1 != usize::MAX).collect();
+        h.count();
+        h
+    }
+    /// What's linked with a note, and with that, as many steps as you say. The note about a whole section is linked with everything, so
+    /// the way never goes on from there.
+    pub fn around(&self, from: usize, steps: u8) -> HashSet<usize> {
+        let mut all: HashSet<usize> = [from].into();
+        let mut edge = vec![from];
+        for _ in 0..steps {
+            let mut next = vec![];
+            for i in edge.iter().filter(|i| **i == from || !self.stars[**i].hub) {
+                next.extend(self.stars[*i].near.iter().copied().filter(|j| all.insert(*j)));
+            }
+            edge = next;
+        }
+        all
+    }
+    /// The shortest way from one note to another along links. If there's one that doesn't pass the note about a whole section, that one.
+    pub fn way(&self, from: usize, to: usize) -> Option<Vec<usize>> {
+        for through_hubs in [false, true] {
+            let mut came = vec![usize::MAX; self.stars.len()];
+            came[from] = from;
+            let mut line = std::collections::VecDeque::from([from]);
+            while let Some(i) = line.pop_front() {
+                if i == to {
+                    let mut out = vec![to];
+                    while *out.last().unwrap() != from {
+                        out.push(came[*out.last().unwrap()]);
+                    }
+                    out.reverse();
+                    return Some(out);
+                }
+                if i != from && self.stars[i].hub && !through_hubs {
+                    continue;
+                }
+                for j in &self.stars[i].near {
+                    if came[*j] == usize::MAX {
+                        came[*j] = i;
+                        line.push_back(*j);
+                    }
+                }
+            }
+        }
+        None
     }
     pub fn notes(&self) -> usize {
         self.stars.iter().filter(|s| !s.ghost()).count()
@@ -210,12 +339,19 @@ fn with_related(text: &str, name: &str) -> String {
 impl App {
     /// Opens the sky, or only what's around one note.
     pub fn open_sky(&mut self, around: Option<&str>) {
+        self.open_sky_on(None, around)
+    }
+    /// Opens it on one part of your notes.
+    pub fn open_sky_on(&mut self, part: Option<Part>, around: Option<&str>) {
         if self.v.gone {
             return;
         }
         self.s.add("sky");
         self.check_trophies();
-        self.page(page::SkyPage::new(around));
+        let before = self.s.sky.looked.1;
+        self.s.sky.looked = (before, self.now);
+        self.s.dirty = true;
+        self.page(page::SkyPage::new(part, around));
     }
     /// How many notes and links there are.
     pub fn sky_count(&mut self) -> (usize, usize) {
@@ -268,7 +404,7 @@ impl App {
 mod tests {
     use super::*;
     #[test]
-    fn every_note_has_a_figure() {
+    fn every_note_has_its_section() {
         let root = std::env::temp_dir().join(format!("cm-sky-{}", std::process::id()));
         for (name, text) in [
             ("Home.md", "[[World]] [[Mira]]"),
@@ -279,6 +415,7 @@ mod tests {
             ("School/Design.md", "x"),
             ("Books/Dune.md", "x"),
             ("AI Brief.md", "x"),
+            ("Daily/2027-01-01.md", "x"),
             ("Templates/Place.md", "---\ntype: place\n---\n"),
         ] {
             let p = root.join(name);
@@ -287,23 +424,30 @@ mod tests {
         }
         let v = Vault::load(&root, ["World", "Projects", "School", "Books"].map(String::from).to_vec(), root.join(".history"));
         let h = Heaven::of(&v);
+        let at = |name: &str| h.stars.iter().position(|s| s.name == name).unwrap();
         let of = |name: &str| {
-            let g = &h.groups[h.stars.iter().find(|s| s.name == name).unwrap().group];
-            (g.half, g.figure.map_or("-", |f| FIGURES[f].name))
+            let g = &h.groups[h.stars[at(name)].group];
+            (g.part, g.name.as_str())
         };
-        assert_eq!(of("Mira"), (0, "wanderer"));
-        assert_eq!(of("Frostgate"), (0, "tower"));
-        assert_eq!(of("Nobody yet"), (0, "wanderer"));
-        assert_eq!(of("World"), (0, "-"));
-        assert_eq!(of("Loose thought"), (0, "-"));
-        assert_eq!(of("Home"), (1, "-"));
-        assert_eq!(of("Design"), (1, "owl"));
-        assert_eq!(of("AI Brief"), (1, "moth"));
-        assert!(SPARE.contains(&of("Dune").1));
-        // Every kind of a world has its figure, even without a note. A section without one has none.
-        assert_eq!(h.groups.iter().filter(|g| g.half == 0 && g.figure.is_some()).count(), 8);
-        assert!(!h.groups.iter().any(|g| g.name == "Projects" || g.name == "Templates"));
+        assert_eq!(of("Mira"), (Part::World, "Characters"));
+        assert_eq!(of("Frostgate"), (Part::World, "Places"));
+        assert_eq!(of("Nobody yet"), (Part::World, "Characters"));
+        assert_eq!(of("World"), (Part::World, "World"));
+        assert_eq!(of("Loose thought"), (Part::World, "World"));
+        assert_eq!(of("Home"), (Part::Days, "Other notes"));
+        assert_eq!(of("Design"), (Part::School, "School"));
+        assert_eq!(of("Dune"), (Part::Days, "Books"));
+        assert_eq!(of("2027-01-01"), (Part::Days, "Daily notes"));
+        // A section without a note has no group, and layouts aren't notes.
+        assert!(!h.groups.iter().any(|g| g.name == "Projects" || g.stars == 0));
         assert!(!h.stars.iter().any(|s| s.path.starts_with("Templates")));
+        // One step around Mira: where she lives, who isn't there yet, and Home. From Home it goes no further.
+        assert_eq!(h.around(at("Mira"), 1).len(), 4);
+        assert_eq!(h.around(at("Mira"), 3).len(), 4);
+        assert_eq!(h.way(at("Frostgate"), at("World")), Some(vec![at("Frostgate"), at("Mira"), at("Home"), at("World")]));
+        assert_eq!(h.way(at("Frostgate"), at("Design")), None);
+        let world = h.only(|i| h.groups[h.stars[i].group].part == Part::World);
+        assert_eq!((world.stars.len(), world.lines.len()), (5, 2));
         std::fs::remove_dir_all(root).ok();
     }
     #[test]

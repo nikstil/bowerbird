@@ -19,6 +19,11 @@ use windows::Win32::Graphics::Dxgi::{Common::*, *};
 use windows::core::*;
 use windows_numerics::{Matrix3x2, Vector2};
 
+#[path = "ground.rs"]
+pub mod ground;
+#[path = "shards.rs"]
+pub mod shards;
+
 pub type Colour = [f32; 4];
 pub const NIGHT: [f32; 3] = [6.0 / 255.0, 10.0 / 255.0, 18.0 / 255.0];
 pub const fn white(a: f32) -> Colour {
@@ -476,116 +481,6 @@ struct Pass {
     raster: ID3D11RasterizerState,
     blank: ID3D11ShaderResourceView,
 }
-/// A thin curve, a dot, a star, a glow or a ring: one of many that are drawn together.
-#[derive(Clone, Copy)]
-#[repr(C)]
-pub struct Thread {
-    from: [f32; 2],
-    bends: [f32; 2],
-    to: [f32; 2],
-    half: f32,
-    dot: f32,
-    colour: [f32; 4],
-}
-impl Thread {
-    pub fn curve(from: (f32, f32), bends: (f32, f32), to: (f32, f32), width: f32, c: Colour) -> Thread {
-        Thread { from: from.into(), bends: bends.into(), to: to.into(), half: width / 2.0, dot: 0.0, colour: c }
-    }
-    pub fn line(from: (f32, f32), to: (f32, f32), width: f32, c: Colour) -> Thread {
-        Thread::curve(from, ((from.0 + to.0) / 2.0, (from.1 + to.1) / 2.0), to, width, c)
-    }
-    pub fn dot(x: f32, y: f32, radius: f32, c: Colour) -> Thread {
-        Thread { from: [x, y], bends: [x, y], to: [x, y], half: radius, dot: 1.0, colour: c }
-    }
-    /// A star with n points. inner: how far from the middle it is between two of them, compared with a tip. turn: in radians. This one, `glow`
-    /// and `round` only exist for the chip: `draw` leaves them out.
-    pub fn star(x: f32, y: f32, size: f32, n: usize, inner: f32, turn: f32, c: Colour) -> Thread {
-        Thread { from: [x, y], bends: [turn, 0.0], to: [n as f32, inner], half: size, dot: 2.0, colour: c }
-    }
-    /// The light of `Gfx::spark`.
-    pub fn glow(x: f32, y: f32, radius: f32, c: Colour) -> Thread {
-        Thread { from: [x, y], bends: [0.0; 2], to: [0.0; 2], half: radius, dot: 3.0, colour: c }
-    }
-    pub fn round(x: f32, y: f32, radius: f32, width: f32, c: Colour) -> Thread {
-        Thread { from: [x, y], bends: [0.0; 2], to: [width, 0.0], half: radius, dot: 4.0, colour: c }
-    }
-    /// One by one. A curve is a few short straight pieces, as many as its bend needs, and only those on the screen. As one shape, the
-    /// processor would cut it up again for every picture, which took a twentieth of a second for the long ones seen from close up.
-    pub fn draw(&self, g: &Gfx) {
-        let (f, m, t) = (self.from, self.bends, self.to);
-        if self.dot > 1.5 {
-            return;
-        }
-        if self.dot > 0.5 {
-            return g.dot(f[0], f[1], self.half, self.colour);
-        }
-        let out = |a: [f32; 2], b: [f32; 2]| {
-            let w = self.half * 2.0;
-            a[0].max(b[0]) < -w || a[0].min(b[0]) > g.w + w || a[1].max(b[1]) < -w || a[1].min(b[1]) > g.h + w
-        };
-        // The furthest a piece gets from the curve is a quarter of this bend, divided by the number of pieces squared.
-        let bend = (f[0] - 2.0 * m[0] + t[0]).hypot(f[1] - 2.0 * m[1] + t[1]);
-        let n = (bend / 1.4).sqrt().ceil().within(1.0, 40.0) as usize;
-        let mut a = f;
-        for i in 1..=n {
-            let s = i as f32 / n as f32;
-            let (near, mid, far) = ((1.0 - s) * (1.0 - s), 2.0 * (1.0 - s) * s, s * s);
-            let b = [near * f[0] + mid * m[0] + far * t[0], near * f[1] + mid * m[1] + far * t[1]];
-            if !out(a, b) {
-                g.thread(a[0], a[1], b[0], b[1], self.half * 2.0, self.colour);
-            }
-            a = b;
-        }
-    }
-}
-/// What it takes to draw them. Only the sky needs it, so it's made when it's first used.
-struct Loom {
-    vs: ID3D11VertexShader,
-    ps: ID3D11PixelShader,
-    data: ID3D11Buffer,
-    blend: ID3D11BlendState,
-    /// The list on the chip: how many fit.
-    list: Option<(ID3D11Buffer, ID3D11ShaderResourceView, usize)>,
-}
-impl Loom {
-    unsafe fn new(d3d: &ID3D11Device) -> Result<Loom> {
-        unsafe {
-            let (mut vs, mut ps, mut data, mut blend) = (None, None, None, None);
-            d3d.CreateVertexShader(include_bytes!(concat!(env!("OUT_DIR"), "/threads.vs")), None, Some(&mut vs))?;
-            d3d.CreatePixelShader(include_bytes!(concat!(env!("OUT_DIR"), "/threads.ps")), None, Some(&mut ps))?;
-            d3d.CreateBuffer(
-                &D3D11_BUFFER_DESC {
-                    ByteWidth: 32,
-                    Usage: D3D11_USAGE_DEFAULT,
-                    BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
-                    ..Default::default()
-                },
-                None,
-                Some(&mut data),
-            )?;
-            let mut look = D3D11_BLEND_DESC::default();
-            look.RenderTarget[0] = D3D11_RENDER_TARGET_BLEND_DESC {
-                BlendEnable: true.into(),
-                SrcBlend: D3D11_BLEND_ONE,
-                DestBlend: D3D11_BLEND_INV_SRC_ALPHA,
-                BlendOp: D3D11_BLEND_OP_ADD,
-                SrcBlendAlpha: D3D11_BLEND_ONE,
-                DestBlendAlpha: D3D11_BLEND_INV_SRC_ALPHA,
-                BlendOpAlpha: D3D11_BLEND_OP_ADD,
-                RenderTargetWriteMask: D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8,
-            };
-            d3d.CreateBlendState(&look, Some(&mut blend))?;
-            let none = || Error::from(E_FAIL);
-            Ok(Loom {
-                vs: vs.ok_or_else(none)?,
-                ps: ps.ok_or_else(none)?,
-                data: data.ok_or_else(none)?,
-                blend: blend.ok_or_else(none)?,
-                list: None,
-            })
-        }
-    }
-}
 struct Chip(ID3D11Device);
 unsafe impl Send for Chip {}
 struct Live {
@@ -610,11 +505,6 @@ struct Kept {
     frame: u64,
 }
 
-/// A large drawing: its lines, and those lines ready to draw. For each width: for which size, and the finished shape.
-struct Etched {
-    path: ID2D1PathGeometry1,
-    made: Vec<(u32, i32, ID2D1GeometryRealization)>,
-}
 pub struct Gfx {
     pub d3d: ID3D11Device,
     pub im: ID3D11DeviceContext,
@@ -638,8 +528,9 @@ pub struct Gfx {
     formats: RefCell<HashMap<u64, IDWriteTextFormat>>,
     families: RefCell<Vec<HSTRING>>,
     texts: RefCell<HashMap<u64, Kept>>,
-    /// For many thin lines at once. None inside: this chip can't.
-    loom: RefCell<Option<Option<Loom>>>,
+    /// What draws the note maps, with the shapes that stay on the chip. None inside: this chip can't.
+    bench: RefCell<Option<Option<shards::Bench>>>,
+    camera: RefCell<Option<ground::Camera>>,
     /// How many layers are open, and whether something else than the screen is drawn on.
     layers: u32,
     aside: bool,
@@ -652,9 +543,6 @@ pub struct Gfx {
     strokes: RefCell<HashMap<(usize, u32, i32), std::result::Result<ID2D1GeometryRealization, u32>>>,
     /// The picture in which the last one was made.
     shaped: std::cell::Cell<u64>,
-    /// Large drawings with many lines, and how long making them took in which picture.
-    etched: RefCell<HashMap<u64, Etched>>,
-    etching: std::cell::Cell<(u64, f32)>,
     /// What newer versions of Direct2D can do.
     more: Option<ID2D1DeviceContext1>,
     blends: RefCell<HashMap<u64, ID2D1GradientStopCollection>>,
@@ -662,7 +550,6 @@ pub struct Gfx {
     picture: RefCell<Option<ID2D1BitmapBrush1>>,
     frost: RefCell<Option<ID2D1BitmapBrush1>>,
     dotted: RefCell<Option<ID2D1BitmapBrush1>>,
-    sparks: RefCell<HashMap<[u8; 3], ID2D1Bitmap1>>,
     glass: Option<Glass>,
     shadow: ID2D1Bitmap1,
     light: ID2D1Bitmap1,
@@ -1027,21 +914,19 @@ impl Gfx {
                 texts: Default::default(),
                 softs: Default::default(),
                 arcs: Default::default(),
-                loom: Default::default(),
+                bench: Default::default(),
+                camera: Default::default(),
                 layers: 0,
                 aside: false,
                 icons: Default::default(),
                 strokes: Default::default(),
                 shaped: Default::default(),
-                etched: Default::default(),
-                etching: Default::default(),
                 more,
                 blends: Default::default(),
                 linear: Default::default(),
                 picture: Default::default(),
                 frost: Default::default(),
                 dotted: Default::default(),
-                sparks: Default::default(),
                 glass: None,
                 shadow,
                 light,
@@ -1099,21 +984,19 @@ impl Gfx {
                 texts: Default::default(),
                 softs: Default::default(),
                 arcs: Default::default(),
-                loom: Default::default(),
+                bench: Default::default(),
+                camera: Default::default(),
                 layers: 0,
                 aside: false,
                 icons: Default::default(),
                 strokes: Default::default(),
                 shaped: Default::default(),
-                etched: Default::default(),
-                etching: Default::default(),
                 more,
                 blends: Default::default(),
                 linear: Default::default(),
                 picture: Default::default(),
                 frost: Default::default(),
                 dotted: Default::default(),
-                sparks: Default::default(),
                 glass: None,
                 stack: vec![],
                 alpha: 1.0,
@@ -1762,7 +1645,7 @@ impl Gfx {
     pub fn rest(&self) {
         self.softs.borrow_mut().clear();
         self.arcs.borrow_mut().clear();
-        *self.loom.borrow_mut() = None;
+        *self.bench.borrow_mut() = None;
         unsafe {
             if let Ok(d) = self.dc.GetDevice() {
                 d.ClearResources(0);
@@ -1903,114 +1786,6 @@ impl Gfx {
         unsafe {
             self.dc.PopLayer();
             self.layers = self.layers.saturating_sub(1);
-        }
-    }
-    /// Draws many thin curves and dots at once: for the chip thousands are no more work than one. They fade at the top and the bottom like
-    /// in soft_clip: edges has where that begins and how high it is, from the top and from the bottom. False: they have to be drawn one by
-    /// one, because a layer is open or something else than the screen is drawn on.
-    pub fn threads(&mut self, list: &[Thread], edges: [f32; 4]) -> bool {
-        if self.layers > 0 || self.aside {
-            return false;
-        }
-        if list.is_empty() || self.alpha < 0.003 {
-            return true;
-        }
-        unsafe {
-            let Some(on) = (if self.apart { self.sheet.as_ref().map(|s| &s.under) } else { self.target.as_ref().map(|t| &t.view) }) else {
-                return false;
-            };
-            let mut loom = self.loom.borrow_mut();
-            let Some(loom) = loom.get_or_insert_with(|| Loom::new(&self.d3d).ok()) else { return false };
-            if loom.list.as_ref().is_none_or(|l| l.2 < list.len()) {
-                let room = list.len().next_power_of_two().max(512);
-                let made = (|| -> Result<_> {
-                    let (mut buffer, mut view) = (None, None);
-                    self.d3d.CreateBuffer(
-                        &D3D11_BUFFER_DESC {
-                            ByteWidth: (room * size_of::<Thread>()) as u32,
-                            Usage: D3D11_USAGE_DYNAMIC,
-                            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
-                            CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32,
-                            ..Default::default()
-                        },
-                        None,
-                        Some(&mut buffer),
-                    )?;
-                    let buffer: ID3D11Buffer = buffer.ok_or(Error::from(E_FAIL))?;
-                    let mut look = D3D11_SHADER_RESOURCE_VIEW_DESC {
-                        Format: DXGI_FORMAT_R32G32B32A32_FLOAT,
-                        ViewDimension: D3D11_SRV_DIMENSION_BUFFER,
-                        ..Default::default()
-                    };
-                    look.Anonymous.Buffer.Anonymous1.FirstElement = 0;
-                    look.Anonymous.Buffer.Anonymous2.NumElements = (room * 3) as u32;
-                    self.d3d.CreateShaderResourceView(&buffer, Some(&look), Some(&mut view))?;
-                    Ok((buffer, view.ok_or(Error::from(E_FAIL))?, room))
-                })();
-                match made {
-                    Ok(l) => loom.list = Some(l),
-                    Err(_) => return false,
-                }
-            }
-            let Some((buffer, rows, _)) = &loom.list else { return false };
-            // What came before has to be on the picture first.
-            if self.dc.Flush(None, None).is_err() {
-                return false;
-            }
-            let im = &self.im;
-            let mut door = D3D11_MAPPED_SUBRESOURCE::default();
-            if im.Map(buffer, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut door)).is_err() {
-                return false;
-            }
-            let (m, alpha) = (self.mat, self.alpha);
-            let large = m.M11.hypot(m.M12);
-            let to = std::slice::from_raw_parts_mut(door.pData as *mut Thread, list.len());
-            for (to, t) in to.iter_mut().zip(list) {
-                let at = |p: [f32; 2]| [p[0] * m.M11 + p[1] * m.M21 + m.M31, p[0] * m.M12 + p[1] * m.M22 + m.M32];
-                let c = t.colour;
-                let k = c[3] * alpha;
-                let place = t.dot < 1.5;
-                *to = Thread {
-                    from: at(t.from),
-                    bends: if place { at(t.bends) } else { t.bends },
-                    to: if place {
-                        at(t.to)
-                    } else if t.dot > 3.5 {
-                        [t.to[0] * large, 0.0]
-                    } else {
-                        t.to
-                    },
-                    half: t.half * large,
-                    dot: t.dot,
-                    colour: [c[0] * k, c[1] * k, c[2] * k, k],
-                };
-            }
-            im.Unmap(buffer, 0);
-            let data = [[self.w, self.h, edges[0], edges[2]], [edges[1], edges[3], 0.0, 0.0]];
-            im.UpdateSubresource(&loom.data, 0, None, data.as_ptr() as _, 0, 0);
-            im.OMSetRenderTargets(Some(&[Some(on.clone())]), None);
-            im.OMSetBlendState(&loom.blend, None, u32::MAX);
-            im.RSSetState(&self.pass.raster);
-            im.RSSetViewports(Some(&[D3D11_VIEWPORT {
-                TopLeftX: 0.0,
-                TopLeftY: 0.0,
-                Width: self.w,
-                Height: self.h,
-                MinDepth: 0.0,
-                MaxDepth: 1.0,
-            }]));
-            im.IASetInputLayout(None);
-            im.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
-            im.VSSetShader(&loom.vs, None);
-            im.PSSetShader(&loom.ps, None);
-            im.VSSetConstantBuffers(0, Some(&[Some(loom.data.clone())]));
-            im.PSSetConstantBuffers(0, Some(&[Some(loom.data.clone())]));
-            im.VSSetShaderResources(0, Some(&[Some(rows.clone())]));
-            im.DrawInstanced(42, list.len() as u32, 0, 0);
-            im.VSSetShaderResources(0, Some(&[None]));
-            im.OMSetBlendState(None, None, u32::MAX);
-            im.OMSetRenderTargets(None, None);
-            true
         }
     }
 
@@ -2459,52 +2234,6 @@ impl Gfx {
         half[3] *= 0.36;
         self.glow(r(x - radius, y - radius, radius * 2.0, radius * 2.0), (x, y), (radius, radius), &[(0.0, c), (0.45, half), (1.0, out)]);
     }
-    /// Many small lights at once: like `lamp`, but from a picture that's kept, so a thousand of them cost little.
-    pub fn spark(&self, x: f32, y: f32, radius: f32, c: Colour) {
-        unsafe {
-            let key = [(c[0] * 31.0) as u8, (c[1] * 31.0) as u8, (c[2] * 31.0) as u8];
-            let mut kept = self.sparks.borrow_mut();
-            if !kept.contains_key(&key) {
-                const N: usize = 64;
-                let mut px = vec![0u8; N * N * 4];
-                for (i, p) in px.chunks_exact_mut(4).enumerate() {
-                    let (dx, dy) = ((i % N) as f32 + 0.5 - N as f32 / 2.0, (i / N) as f32 + 0.5 - N as f32 / 2.0);
-                    let d = (dx.hypot(dy) / (N as f32 / 2.0)).min(1.0);
-                    let k = if d < 0.45 { 1.0 - 0.64 * d / 0.45 } else { 0.36 * (1.0 - (d - 0.45) / 0.55) };
-                    for n in 0..3 {
-                        p[n] = (c[2 - n] * k * 255.0 + 0.5) as u8;
-                    }
-                    p[3] = (k * 255.0 + 0.5) as u8;
-                }
-                let look = D2D1_BITMAP_PROPERTIES1 {
-                    pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
-                    dpiX: 96.0,
-                    dpiY: 96.0,
-                    ..Default::default()
-                };
-                let Ok(b) =
-                    self.dc.CreateBitmap(D2D_SIZE_U { width: N as u32, height: N as u32 }, Some(px.as_ptr() as _), N as u32 * 4, &look)
-                else {
-                    return;
-                };
-                kept.insert(key, b);
-            }
-            self.dc.DrawBitmap(
-                &kept[&key],
-                Some(&r(x - radius, y - radius, radius * 2.0, radius * 2.0).d2d()),
-                (c[3] * self.alpha).within(0.0, 1.0),
-                D2D1_INTERPOLATION_MODE_LINEAR,
-                None,
-                None,
-            );
-        }
-    }
-    /// A plain thin line without round ends: much quicker where there are thousands of them.
-    pub fn thread(&self, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, c: Colour) {
-        unsafe {
-            self.dc.DrawLine(Vector2 { X: x0, Y: y0 }, Vector2 { X: x1, Y: y1 }, self.ink(c), width, None);
-        }
-    }
     /// The light that a picture throws on what's around it.
     pub fn halo(&self, p: &Pic, a: R, strength: f32) {
         #[cfg(feature = "measure")]
@@ -2659,109 +2388,13 @@ impl Gfx {
             self.dc.SetTransform(&self.mat);
         }
     }
-    /// A drawing with many lines, like an engraving. It's kept under a key and worked out once for about the size it's needed in. After that
-    /// it costs almost nothing. `width` is in points on the screen; without one it's filled. False if it isn't ready yet: only a few are
-    /// made for each picture, so nothing stutters.
-    pub fn etch(
-        &self,
-        key: u64,
-        d: impl FnOnce() -> std::borrow::Cow<'static, str>,
-        at: (f32, f32),
-        scale: f32,
-        width: Option<f32>,
-        c: Colour,
-    ) -> bool {
-        self.drawing(key, d, at, scale, width, c, false)
-    }
-    /// A small filled shape of straight lines that's drawn many times at all sizes, like a star. It's made once.
-    pub fn stamp(&self, key: u64, d: impl FnOnce() -> std::borrow::Cow<'static, str>, at: (f32, f32), scale: f32, c: Colour) -> bool {
-        self.drawing(key, d, at, scale, None, c, true)
-    }
-    #[allow(clippy::too_many_arguments)]
-    fn drawing(
-        &self,
-        key: u64,
-        d: impl FnOnce() -> std::borrow::Cow<'static, str>,
-        (x, y): (f32, f32),
-        scale: f32,
-        width: Option<f32>,
-        c: Colour,
-        exact: bool,
-    ) -> bool {
-        #[cfg(feature = "measure")]
-        if off("etch") {
-            return true;
-        }
-        const MOST: f32 = 4.0;
-        if c[3] * self.alpha < 0.003 {
-            return true;
-        }
-        unsafe {
-            let spent = || if self.etching.get().0 == self.frame { self.etching.get().1 } else { 0.0 };
-            let took = |ms: f32| self.etching.set((self.frame, spent() + ms));
-            let mut kept = self.etched.borrow_mut();
-            let e = match kept.entry(key) {
-                std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-                std::collections::hash_map::Entry::Vacant(e) => {
-                    if spent() > MOST && !exact {
-                        return false;
-                    }
-                    let from = std::time::Instant::now();
-                    let Ok(path) = self.path(&d(), width.is_none(), true) else { return true };
-                    took(from.elapsed().as_secs_f32() * 1000.0);
-                    e.insert(Etched { path, made: vec![] })
-                }
-            };
-            let m = Matrix3x2 { M11: scale, M12: 0.0, M21: 0.0, M22: scale, M31: x, M32: y } * self.mat;
-            let large = m.M11.hypot(m.M12).max(m.M21.hypot(m.M22)).max(0.001);
-            // A shape of straight lines looks the same at every size. Curves are made for about the size they have.
-            let step = if exact { 0 } else { (large.log2() * 2.0).round() as i32 };
-            let slot = width.map_or(0, f32::to_bits);
-            let size = 2f32.powf(step as f32 / 2.0);
-            let right = |k: &(u32, i32, ID2D1GeometryRealization)| k.0 == slot && k.1 == step;
-            // While another size can stand in, making this one may take less of a picture, so zooming stays smooth.
-            let most = if e.made.iter().any(|k| k.0 == slot) { MOST / 3.0 } else { MOST };
-            if let Some(more) = &self.more
-                && !e.made.iter().any(right)
-                && (spent() <= most || exact)
-            {
-                let from = std::time::Instant::now();
-                let shape = match width {
-                    Some(w) => more.CreateStrokedGeometryRealization(&e.path, 0.14 / size, w / size, &self.round),
-                    None => more.CreateFilledGeometryRealization(&e.path, 0.14 / size),
-                };
-                took(from.elapsed().as_secs_f32() * 1000.0);
-                if let Ok(g) = shape {
-                    // Of one line there are never more than a few sizes.
-                    if e.made.iter().filter(|k| k.0 == slot).count() >= 4
-                        && let Some(oldest) = e.made.iter().position(|k| k.0 == slot)
-                    {
-                        e.made.remove(oldest);
-                    }
-                    e.made.push((slot, step, g));
-                }
-            }
-            let ready = e.made.iter().find(|k| right(k)).or_else(|| e.made.iter().rev().find(|k| k.0 == slot));
-            self.dc.SetTransform(&m);
-            match (&self.more, ready) {
-                (Some(more), Some(k)) => more.DrawGeometryRealization(&k.2, self.ink(c)),
-                (Some(_), None) => {}
-                (None, _) => match width {
-                    Some(w) => self.dc.DrawGeometry(&e.path, self.ink(c), w / large, &self.round),
-                    None => self.dc.FillGeometry(&e.path, self.ink(c), None),
-                },
-            }
-            self.dc.SetTransform(&self.mat);
-            self.more.is_none() || ready.is_some_and(|k| k.1 == step)
-        }
-    }
     /// Words around a circle. mid: where their middle is, 0 at the right and clockwise. low: they stand below the middle of the circle, so
     /// they're read from the other side. gap: extra room between two letters.
     #[allow(clippy::too_many_arguments)]
     pub fn say_round(&mut self, text: &str, t: Type, (x, y): (f32, f32), radius: f32, mid: f32, low: bool, gap: f32, c: Colour) {
         let mut b = [0u8; 4];
         let letters: Vec<(char, f32)> =
-            text.chars().map(|l| (l, if l == ' ' { t.size * 0.28 } else { self.wide(l.encode_utf8(&mut b), t) })).collect();
+            text.chars().map(|l| (l, if l == ' ' { t.size * 0.28 } else { self.words(l.encode_utf8(&mut b), t, 200.0).w + 1.5 })).collect();
         let long: f32 = letters.iter().map(|l| l.1 + gap).sum::<f32>() - gap;
         let way = if low { -1.0 } else { 1.0 };
         let base = (t.size * t.height - 1.33 * t.size) / 2.0 + 1.079 * t.size;
@@ -2779,26 +2412,6 @@ impl Gfx {
                 self.restore();
             }
             at += way * (w + gap) / radius;
-        }
-    }
-    /// A round area, with its colours from a point outwards.
-    pub fn disc(&self, x: f32, y: f32, radius: f32, from: (f32, f32), size: f32, stops: &[(f32, Colour)]) {
-        unsafe {
-            let row = Row::of(stops);
-            let Some(set) = self.stops(row.list()) else { return };
-            let p = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
-                center: Vector2 { X: from.0, Y: from.1 },
-                gradientOriginOffset: Vector2::default(),
-                radiusX: size,
-                radiusY: size,
-            };
-            if let Ok(b) = self.dc.CreateRadialGradientBrush(
-                &p,
-                Some(&D2D1_BRUSH_PROPERTIES { opacity: self.alpha * row.strong, transform: Matrix3x2::identity() }),
-                &set,
-            ) {
-                self.dc.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: x, Y: y }, radiusX: radius, radiusY: radius }, &b);
-            }
         }
     }
     /// Reads a path written the way SVG files do. on_top: where its shapes lie on top of each other, it's still filled.

@@ -9,9 +9,18 @@ pub struct Ring {
 }
 
 impl App {
-    /// Up to eight things: what you pinned, then what you used last, then a few that are always handy.
+    /// Up to eight things: what you pinned, then the tools you open most, so they stay where your thumb knows them, then what you used last.
     pub fn ring_items(&self) -> Vec<Item> {
         let mut ids: Vec<&str> = self.s.pinned.iter().map(String::as_str).collect();
+        ids.truncate(5);
+        let often: Vec<String> = self
+            .most_used()
+            .into_iter()
+            .filter(|k| self.s.tool_uses.get(*k).is_some_and(|n| *n > 1))
+            .take(4)
+            .map(|k| format!("tool:{k}"))
+            .collect();
+        ids.extend(often.iter().map(String::as_str));
         ids.extend(self.s.opened.iter().map(|o| o.0.as_str()));
         ids.extend(["tool:sketch", "tool:focus", "tool:calendar", "tool:browser", "tool:boards", "tool:today", "tool:snip", "tool:plan"]);
         let mut out: Vec<Item> = vec![];

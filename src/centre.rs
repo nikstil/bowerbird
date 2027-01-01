@@ -10,25 +10,25 @@ enum Panel {
 }
 /// What has no button of its own: its icon, its name and the tool it opens.
 const MORE: [(&str, &str, &str); 22] = [
-    ("blend", "Colour wheel", "wheel"),
-    ("moon-star", "Ambient", "ambient"),
-    ("repeat", "Habits", "habits"),
-    ("clock", "Time", "time"),
-    ("history", "What changed", "changed"),
-    ("calendar-clock", "Day plan", "plan"),
-    ("hourglass", "Timeline", "times"),
+    ("picture-in-picture-2", "Float this", "float"),
     ("orbit", "Sky of notes", "sky"),
+    ("calendar", "Calendar", "calendar"),
+    ("calendar-clock", "Day plan", "plan"),
     ("layout-dashboard", "Boards", "boards"),
     ("graduation-cap", "Study session", "session"),
-    ("message-circle-more", "Gemini", "gemini"),
-    ("picture-in-picture-2", "Float this", "float"),
     ("square-stack", "Practise", "practise"),
-    ("calendar", "Calendar", "calendar"),
+    ("hourglass", "Timeline", "times"),
+    ("message-circle-more", "Gemini", "gemini"),
     ("zap", "Quick bar", "quick"),
+    ("palette", "Colours", "colours"),
+    ("blend", "Colour wheel", "wheel"),
+    ("case-sensitive", "Fonts", "fonts"),
     ("wand-sparkles", "Look studio", "looks"),
     ("audio-waveform", "Sound studio", "sounds"),
-    ("palette", "Colours", "colours"),
-    ("case-sensitive", "Fonts", "fonts"),
+    ("repeat", "Habits", "habits"),
+    ("moon-star", "Ambient", "ambient"),
+    ("history", "What changed", "changed"),
+    ("clock", "Time", "time"),
     ("gallery-horizontal-end", "Showcase", ""),
     ("trophy", "Trophies", "trophies"),
     ("sparkles", "What's new", "news"),
@@ -126,19 +126,7 @@ impl Centre {
                 }),
             );
         }
-        add("search", "Search", go(|a| a.open_search()));
-        add("layers", "Recent", go(|a| a.open_switcher()));
-        add("app-window", "Windows", go(|a| a.open_windows()));
-        if a.s.scenes.on.is_some() {
-            add("square", "End scene", go(|a| a.end_scene()));
-        } else {
-            add("clapperboard", "Scenes", go(|a| a.open_scenes()));
-        }
-        add("list-plus", "Add a to-do", go(|a| a.add_todo(None)));
-        add("notebook-pen", "Quick note", go(|a| a.quick_note()));
-        add("timer", "Focus", go(|a| a.open_focus(None)));
-        add("cloud-rain", "Soundscape", go(|a| a.open_scapes()));
-        add("picture-in-picture", "Mini window", go(|a| a.switch_mini()));
+        // In a note, what you do with it comes first.
         if self.note.is_some() {
             add(
                 if editing { "book-open" } else { "pencil" },
@@ -150,12 +138,25 @@ impl Centre {
             );
             add("a-large-small", "Text size", Act::Tell(2));
         }
-        add(if a.s.sound { "volume-2" } else { "volume-x" }, "Sound", Act::Tell(1));
-        add(if a.filled { "minimize" } else { "maximize" }, "Full screen", go(|a| a.full_screen()));
+        add("search", "Search", go(|a| a.open_search()));
+        add("notebook-pen", "Quick note", go(|a| a.quick_note()));
+        add("list-plus", "Add a to-do", go(|a| a.add_todo(None)));
+        add("layers", "Recent", go(|a| a.open_switcher()));
+        add("timer", "Focus", go(|a| a.open_focus(None)));
         if let Some((n, _)) = a.web.playing() {
             add("volume-x", "Stop the page", go(move |a| a.web.stop(n)));
         }
+        add(if a.s.sound { "volume-2" } else { "volume-x" }, "Sound", Act::Tell(1));
+        add("app-window", "Windows", go(|a| a.open_windows()));
+        add("picture-in-picture", "Mini window", go(|a| a.switch_mini()));
+        add("cloud-rain", "Soundscape", go(|a| a.open_scapes()));
+        if a.s.scenes.on.is_some() {
+            add("square", "End scene", go(|a| a.end_scene()));
+        } else {
+            add("clapperboard", "Scenes", go(|a| a.open_scenes()));
+        }
         add("library", "All notes", go(|a| a.open_shelf("", None)));
+        add(if a.filled { "minimize" } else { "maximize" }, "Full screen", go(|a| a.full_screen()));
         add("layout-grid", "More", Act::Tell(4));
         add("settings", "Settings", go(|a| a.open_settings()));
         add("power", "Power", Act::Tell(3));
@@ -172,17 +173,17 @@ impl Centre {
         let label = font(a.m(11.5, 14.5)).weight(500);
         self.rest.clear();
         for out in [
-            "All notes",
             "Full screen",
-            "Windows",
-            "Mini window",
-            "Soundscape",
+            "All notes",
             "Scenes",
-            "Quick note",
-            "Recent",
-            "Add a to-do",
+            "Soundscape",
+            "Mini window",
+            "Windows",
             "Focus",
+            "Recent",
             "Text size",
+            "Add a to-do",
+            "Quick note",
         ] {
             let wide: Vec<f32> = l.iter().map(|b| a.g.wide(b.label, label)).collect();
             let col = a.m(64.0, 104.0).min((a.g.w - 24.0 * a.u) / l.len() as f32);
@@ -269,10 +270,10 @@ impl Centre {
                 "Power",
                 vec![
                     (Some("minus"), s("Minimise"), 41),
-                    (Some("rotate-ccw"), s("Restart the app"), 40),
                     (Some("x"), s("Close the app"), 42),
-                    (Some("lock"), s("Lock"), 43),
+                    (Some("rotate-ccw"), s("Restart the app"), 40),
                     (Some("moon"), s("Sleep"), 44),
+                    (Some("lock"), s("Lock"), 43),
                     (Some("refresh-cw"), s("Restart Windows"), 45),
                     (Some("power"), s("Shut down"), 46),
                 ],

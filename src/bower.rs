@@ -138,8 +138,8 @@ fn wall(c: &mut Canvas, x: f32, lean: f32, ground: f32, much: f32, depth: f32, s
     }
 }
 
-/// The bird of the app's icon, looking back over its wing with a chip in its beak. Drawn in a 1000 square.
-fn bird(c: &mut Canvas, at: (f32, f32), size: f32, flip: bool) {
+/// The bird of the app's icon, mirrored, looking back over its wing with a chip in its beak. Drawn in a 1000 square.
+fn bird(c: &mut Canvas, at: (f32, f32), size: f32) {
     const HEAD: [(f32, f32); 15] = [
         (132.0, 372.0),
         (464.0, 346.0),
@@ -160,7 +160,7 @@ fn bird(c: &mut Canvas, at: (f32, f32), size: f32, flip: bool) {
     #[rustfmt::skip]
     const BODY: [(f32, f32); 20] = [(800.0, 443.0), (892.0, 546.0), (756.0, 748.0), (560.0, 850.0), (430.0, 838.0), (178.0, 974.0), (262.0, 860.0), (52.0, 866.0), (306.0, 730.0), (640.0, 744.0), (300.0, 694.0), (110.0, 690.0), (288.0, 612.0), (712.0, 652.0), (284.0, 570.0), (84.0, 512.0), (254.0, 490.0), (676.0, 558.0), (240.0, 458.0), (520.0, 403.0)];
     let k = size / 1000.0;
-    let t = if flip { Transform::from_row(-k, 0.0, 0.0, k, at.0 + size, at.1) } else { Transform::from_row(k, 0.0, 0.0, k, at.0, at.1) };
+    let t = Transform::from_row(-k, 0.0, 0.0, k, at.0 + size, at.1);
     let white = [244, 247, 255];
     c.fill_in(&HEAD, white, 1.0, t);
     c.fill_in(&BODY, white, 1.0, t);
@@ -267,17 +267,6 @@ fn thing(c: &mut Canvas, kind: usize, x: f32, y: f32, s: f32, seed: u32) {
 }
 
 /// The whole picture. `new` of each kind are lit up as just added.
-/// The bird alone on nothing, for the one that lives on Home.
-pub fn sprite(size: u32, right: bool) -> Option<Px> {
-    let mut c = Canvas { px: Pixmap::new(size, size)?, at: Transform::identity() };
-    bird(&mut c, (0.0, 0.0), size as f32, right);
-    let mut px = c.px.take();
-    for p in px.chunks_exact_mut(4) {
-        p.swap(0, 2);
-    }
-    Some(Px { px, w: size, h: size })
-}
-
 pub fn paint(counts: Counts, new: Counts, w: u32, h: u32) -> Option<Px> {
     let mut c = Canvas { px: Pixmap::new(w.max(16), h.max(16))?, at: Transform::identity() };
     // The scene stands on the bottom edge, with what matters (from the moon to the pile) always in it; sky and ground go on
@@ -366,7 +355,7 @@ pub fn paint(counts: Counts, new: Counts, w: u32, h: u32) -> Option<Px> {
         }
         thing(&mut c, kind, x, y, 30.0 * near, (id(("bower thing", kind as u32, n as u32)) >> 16) as u32);
     }
-    bird(&mut c, (318.0, ground - 190.0), 270.0, true);
+    bird(&mut c, (318.0, ground - 190.0), 270.0);
 
     let (w, h) = (c.px.width(), c.px.height());
     let mut px = c.px.take();

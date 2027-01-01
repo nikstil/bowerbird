@@ -84,6 +84,8 @@ struct Seen {
     bar: RefCell<(f32, Vec<R>)>,
     max: Cell<Option<R>>,
     pointer: Cell<Option<PCWSTR>>,
+    /// The page has the mouse: it's brought back to the middle after every move, and only how far it went counts.
+    grab: Cell<bool>,
     full: Cell<bool>,
     half: Cell<u16>,
     inside: Cell<bool>,
@@ -100,6 +102,7 @@ thread_local! {
             bar: RefCell::new((0.0, vec![])),
             max: Cell::new(None),
             pointer: Cell::new(Some(IDC_ARROW)),
+            grab: Cell::new(false),
             full: Cell::new(false),
             half: Cell::new(0),
             inside: Cell::new(false),
@@ -284,6 +287,14 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 WM_MOUSEMOVE => {
                     watch_mouse(h, s, false);
                     let (x, y) = words(l);
+                    if s.grab.get() && GetForegroundWindow() == h {
+                        let (mx, my) = middle(h);
+                        if (x as i32, y as i32) != (mx, my) {
+                            event(Event::Turn((x as i32 - mx) as f32, (y as i32 - my) as f32));
+                            to_middle(h);
+                        }
+                        return done;
+                    }
                     event(Event::Move(x as f32, y as f32));
                     done
                 }
@@ -515,6 +526,22 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 _ => default(),
             }
         })
+    }
+}
+/// The middle of the window, where the pointer waits while a page has the mouse.
+fn middle(h: HWND) -> (i32, i32) {
+    let mut c = RECT::default();
+    unsafe {
+        let _ = GetClientRect(h, &mut c);
+    }
+    (c.right / 2, c.bottom / 2)
+}
+fn to_middle(h: HWND) {
+    let (x, y) = middle(h);
+    let mut p = POINT { x, y };
+    unsafe {
+        let _ = ClientToScreen(h, &mut p);
+        let _ = SetCursorPos(p.x, p.y);
     }
 }
 /// Shows the pointer the app wants. None: it's hidden while you use keys.
@@ -917,6 +944,12 @@ impl Run {
                             pad::Says::Home => self.front(),
                             pad::Says::Keyboard => {
                                 self.a.os.open("osk.exe", "");
+                            }
+                            pad::Says::Fly(k) => {
+                                self.a.pad = Some(k);
+                                self.a.no_mouse = true;
+                                self.a.ui.keys = true;
+                                self.a.event(Event::Wheel(0.0, 0.0));
                             }
                             pad::Says::Roll(k, x, y) => {
                                 self.a.pad = Some(k);
@@ -1572,6 +1605,7 @@ impl Run {
         self.can = false;
         self.pad.reading(!self.a.typing.up && self.a.top_view().is_some_and(|v| matches!(v.name(), "note" | "paper")));
         self.pad.typing(self.a.typing.up);
+        self.pad.flying(!self.a.typing.up && !self.a.ring_open() && self.a.top_view().is_some_and(|v| v.flies()));
         let t1 = self.t();
         if let Err(e) = self.a.g.show() {
             return self.lost(e);
@@ -1599,7 +1633,8 @@ impl Run {
         }
         let strip = self.a.strip();
         let spots: Vec<R> = self.a.ui.spots.iter().filter(|s| s.r.y < strip && s.r.x > -50.0).map(|s| s.r).collect();
-        let want = if self.a.no_mouse {
+        let grab = self.a.in_front && self.a.top_view().is_some_and(|v| v.grabs());
+        let want = if self.a.no_mouse || grab {
             None
         } else if self.a.text_under && !spots.iter().any(|s| s.has(self.a.ui.mouse().0, self.a.ui.mouse().1)) {
             Some(IDC_IBEAM)
@@ -1610,6 +1645,9 @@ impl Run {
         };
         SEEN.with(|s| {
             *s.bar.borrow_mut() = (strip, spots);
+            if s.grab.replace(grab) != grab && grab && unsafe { GetForegroundWindow() } == self.a.os.window {
+                to_middle(self.a.os.window);
+            }
             s.max.set(self.a.ui.spot(id("window max")).map(|s| s.r));
             if s.pointer.get().map(|p| p.0) != want.map(|p| p.0) {
                 s.pointer.set(want);

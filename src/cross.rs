@@ -26,16 +26,16 @@ pub const CLOSE: &str = "Close";
 const FROM: usize = 100;
 /// What's in the category Settings: its name, its icon and what it's for.
 const PLACES: [(&str, &str, &str); 11] = [
-    ("Look", "palette", "Effects, backgrounds and the size of text."),
+    ("Look", "palette", "Colours, backgrounds, fonts and the size of text."),
     ("Sounds", "volume-2", "How loud, and every sound to listen to."),
-    ("Sections", "layout-grid", "Which categories there are."),
-    ("Start", "rocket", "What happens when the app opens and closes."),
-    ("Notes", "file-text", "How notes open, and older versions of them."),
+    ("Full screen", "maximize", "The whole screen, or a window."),
+    ("Menu", "layout-grid", "What's in it, and in what order."),
     ("Keys", "gamepad-2", "Every key, and the buttons of a controller."),
+    ("Notes", "file-text", "Where they are, backups and older versions."),
     ("Websites", "globe", "Your accounts, and how the app searches the web."),
+    ("Start", "rocket", "What happens when the app opens and closes."),
     ("Control Centre", "panel-bottom-open", "Music, what you used last and quick buttons."),
     ("Trophies", "trophy", "What you've earned so far."),
-    ("Full screen", "maximize", "The whole screen, or a window."),
     ("About", "info", "The version, and where everything is."),
 ];
 
@@ -587,7 +587,6 @@ impl App {
             self.ui.put(&self.g, tile_id(&items[self.home.at.min(items.len() - 1)].id), self.cross_place(), Act::None).first = true;
         }
         // The categories.
-        let (gap, half, cy) = (z.gap, z.half, z.cy);
         let old = self.ui.row;
         self.ui.row = 2;
         let mut over = None;
@@ -636,7 +635,6 @@ impl App {
             }
             self.g.restore();
         }
-        self.draw_perch(at, |i| x0 + (i as f32 + 0.5) * gap, cy + half);
         self.ui.row = old;
         if !keys && self.views.is_empty() && !self.pulled_now().0 && !self.pulled_now().1 {
             let c = &mut self.home.cross;

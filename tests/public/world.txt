@@ -11,3 +11,21 @@ open Map studio
 settle
 expect view cartography
 key Esc
+home
+settle
+tool sky
+settle
+wait 1
+settle
+expect view sky
+shot shots/sky.png
+key Esc
+settle
+tool flyover
+settle
+wait 1
+settle
+expect view flyover
+shot shots/flight.png
+key Esc
+settle

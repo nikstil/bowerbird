@@ -34,11 +34,17 @@ fn main() {
             .arg(out.join(format!("bg.{entry}")))
             .arg("src/bg.hlsl"));
     }
+    for (entry, model) in [("vs_flat", "vs_5_0"), ("vs_bent", "vs_5_0"), ("ps", "ps_5_0")] {
+        run(Command::new(kit("fxc.exe"))
+            .args(["/nologo", "/O3", "/T", model, "/E", entry, "/Fo"])
+            .arg(out.join(format!("shards.{entry}")))
+            .arg("src/shards.hlsl"));
+    }
     for (entry, model) in [("vs", "vs_5_0"), ("ps", "ps_5_0")] {
         run(Command::new(kit("fxc.exe"))
             .args(["/nologo", "/O3", "/T", model, "/E", entry, "/Fo"])
-            .arg(out.join(format!("threads.{entry}")))
-            .arg("src/threads.hlsl"));
+            .arg(out.join(format!("ground.{entry}")))
+            .arg("src/ground.hlsl"));
     }
     if Path::new("assets/app.rc").exists() {
         let made = out.join("app.res");
@@ -81,6 +87,6 @@ fn main() {
         println!("cargo:rerun-if-changed=assets/sounds.local");
     }
     println!(
-        "cargo:rerun-if-changed=src/bg.hlsl\ncargo:rerun-if-changed=src/threads.hlsl\ncargo:rerun-if-changed=assets/app.rc\ncargo:rerun-if-changed=assets/app.ico\ncargo:rerun-if-changed=assets/app.manifest"
+        "cargo:rerun-if-changed=src/bg.hlsl\ncargo:rerun-if-changed=src/shards.hlsl\ncargo:rerun-if-changed=src/ground.hlsl\ncargo:rerun-if-changed=assets/app.rc\ncargo:rerun-if-changed=assets/app.ico\ncargo:rerun-if-changed=assets/app.manifest"
     );
 }

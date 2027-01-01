@@ -226,7 +226,6 @@ pub struct Info {
 pub struct Home {
     /// What a blade shows: its category, the names in it and when they were read.
     pub peek: (String, Vec<String>, u64),
-    pub perch: crate::perch::Perch,
     pub tab: String,
     pub tabs: Vec<String>,
     pub items: Rc<Vec<Item>>,
@@ -478,8 +477,16 @@ impl App {
         let pins: Vec<Item> = self.s.pinned.iter().filter_map(|p| self.item_of(p)).collect();
         let mut items: Vec<Item>;
         if tab == TODAY {
+            // What's due comes first, then what you keep at hand, then what you used last.
+            let (first, rest): (Vec<Item>, Vec<Item>) = self.extras().into_iter().filter(|x| !x.pinned).partition(|x| x.id != "library");
             items = vec![self.welcome()];
+            items.extend(first.iter().filter(|x| x.id == "todos" && !self.s.pinned.contains(&x.id)).cloned());
             items.extend(pins.iter().cloned().map(|i| Item { pinned: true, ..i }));
+            for x in first {
+                if !items.iter().any(|i| i.id == x.id) {
+                    items.push(x);
+                }
+            }
             let mut n = 0;
             for (id, _) in self.recents() {
                 if items.iter().any(|i| i.id == id) || self.v.is_index(&id) {
@@ -492,15 +499,12 @@ impl App {
                     }
                 }
             }
-            for x in self.extras() {
-                if !x.pinned {
-                    items.push(x);
-                }
-            }
+            items.extend(rest.into_iter().filter(|x| !self.s.pinned.contains(&x.id)));
+            items.extend(self.tool_item("sky:Days").map(|i| Item { fixed: true, ..i }));
         } else if tab == MEDIA {
             items = self.media_items();
         } else if tab == TOOLS {
-            items = self.grouped(self.tool_items());
+            items = self.grouped();
         } else if tab == MUSIC {
             items = self.music_items();
         } else if tab == "Games" || tab == "Apps" {
@@ -550,7 +554,7 @@ impl App {
             let mut rest: Vec<String> = self.v.notes_in(tab);
             let when: HashMap<String, i64> = self.recents().into_iter().collect();
             rest.sort_by_key(|p| std::cmp::Reverse(when.get(p).copied().unwrap_or(0)));
-            let total = rest.len();
+            let (total, first) = (rest.len(), items.len());
             let mut n = 0;
             for p in rest {
                 if items.iter().any(|i| i.id == p) {
@@ -560,6 +564,12 @@ impl App {
                     items.push(self.note_item(&p));
                 }
                 n += 1;
+            }
+            // The picture of this part of your notes comes after the few you worked on last.
+            if total > 0
+                && let Some(i) = self.tool_item(&format!("sky:{tab}"))
+            {
+                items.insert((first + 3).min(items.len()), Item { fixed: true, ..i });
             }
             let (_, icon, art, _) = style(tab);
             if n > 24 {
@@ -1172,11 +1182,11 @@ impl App {
     pub fn tabs(&self) -> Vec<String> {
         let mut t = vec![HOME.to_string(), TODAY.to_string()];
         t.extend(self.v.section_list().into_iter().filter(|s| s != TODAY));
+        if self.s.tools {
+            t.push(TOOLS.into());
+        }
         if self.s.games && self.things.of(true).next().is_some() {
             t.push("Games".into());
-        }
-        if self.s.apps {
-            t.push("Apps".into());
         }
         if self.s.music {
             t.push(MUSIC.into());
@@ -1184,10 +1194,22 @@ impl App {
         if self.s.media {
             t.push(MEDIA.into());
         }
-        if self.s.tools {
-            t.push(TOOLS.into());
+        if self.s.apps {
+            t.push("Apps".into());
+        }
+        if !self.s.menu_order.is_empty() {
+            // Your own order. What's new since then comes after it.
+            let place = |x: &String| self.s.menu_order.iter().position(|m| m == x).unwrap_or(usize::MAX);
+            t[2..].sort_by_key(place);
         }
         t
+    }
+    /// The order the menu has until you change it.
+    pub fn menu_usual(&mut self) -> Vec<String> {
+        let own = std::mem::take(&mut self.s.menu_order);
+        let l = self.tabs()[2..].to_vec();
+        self.s.menu_order = own;
+        l
     }
     /// Builds the tiles again. Tiles that changed places glide there.
     pub fn renew_home(&mut self) {

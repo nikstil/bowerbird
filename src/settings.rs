@@ -57,14 +57,80 @@ pub const SNIP_KEYS: [&str; 4] = ["", "Ctrl+Alt+S", "Ctrl+Alt+X", "Ctrl+Alt+4"];
 pub const HOTKEYS: [&str; 5] = ["", "Ctrl+Alt+H", "Ctrl+Alt+M", "Ctrl+Alt+P", "Ctrl+Shift+F11"];
 const REST: [u32; 5] = [2, 5, 10, 30, 0];
 pub const GROUPS: [(&str, &str); 8] = [
-    ("Start", "power"),
     ("Look", "palette"),
-    ("Sections", "layout-grid"),
     ("Sounds", "volume-2"),
-    ("Notes", "file-text"),
+    ("Menu", "layout-grid"),
     ("Keys", "gamepad-2"),
+    ("Notes", "file-text"),
     ("Websites", "globe"),
+    ("Start", "power"),
     ("About", "info"),
+];
+/// What's on each of those pages, what you change most first. The number says which list below makes the row.
+const ORDER: [&[(u8, &str)]; 8] = [
+    &[(1, "look studio"), (1, "fonts"), (4, "text"), (1, "home style"), (1, "effects"), (1, "showcase"), (1, "idle"), (1, "saver")],
+    &[
+        (3, "sound"),
+        (3, "volume"),
+        (3, "mixer"),
+        (3, "studio"),
+        (3, "start sound"),
+        (3, "under music"),
+        (3, "night"),
+        (3, "playing"),
+        (3, "small player"),
+        (3, "film volume"),
+        (3, "songs"),
+        (3, "own sounds"),
+        (3, "listen"),
+    ],
+    &[
+        (2, "order"),
+        (2, "sections"),
+        (2, "tools"),
+        (2, "games"),
+        (2, "music"),
+        (2, "media"),
+        (2, "apps"),
+        (0, "by hour"),
+        (1, "widgets"),
+        (1, "welcome"),
+        (1, "name"),
+        (1, "cups"),
+        (2, "hidden"),
+        (2, "look"),
+    ],
+    &[(5, "keys"), (0, "hotkey"), (5, "quick key"), (5, "snip key"), (5, "screen keys"), (5, "rumble")],
+    &[
+        (4, "vault"),
+        (4, "backup"),
+        (4, "weekly backup"),
+        (4, "daily backup"),
+        (4, "backup copy"),
+        (4, "backup work"),
+        (4, "backups"),
+        (4, "history"),
+        (4, "copied"),
+        (4, "words"),
+    ],
+    &[(6, "accounts"), (6, "block ads"), (6, "engine"), (6, "answers"), (6, "answer secs"), (6, "web here"), (6, "sign out")],
+    &[(0, "autostart"), (0, "full"), (0, "start on"), (0, "intro"), (0, "close ask"), (0, "close yes")],
+    &[
+        (7, "version"),
+        (7, "check"),
+        (7, "updates"),
+        (7, "report"),
+        (7, "crash"),
+        (7, "privacy"),
+        (7, "data"),
+        (7, "pictures"),
+        (7, "memory"),
+        (7, "speed"),
+        (7, "pack"),
+        (7, "stick"),
+        (7, "install"),
+        (7, "thanks"),
+    ],
 ];
 /// What each sound is for.
 pub fn when(s: Sound) -> &'static str {
@@ -128,8 +194,25 @@ pub struct Settings {
 }
 impl Settings {
     fn lines(&self, a: &App) -> Vec<Line> {
+        let order = ORDER[self.group.min(ORDER.len() - 1)];
+        let mut from: Vec<(u8, Vec<Line>)> = vec![];
+        let mut l = vec![];
+        for (n, key) in order {
+            if !from.iter().any(|f| f.0 == *n) {
+                from.push((*n, self.made(a, *n)));
+            }
+            let Some((_, rows)) = from.iter_mut().find(|f| f.0 == *n) else { continue };
+            // (Some rows are only there sometimes, such as the one that brings hidden tiles back.)
+            if let Some(i) = rows.iter().position(|r| r.key == *key) {
+                l.push(rows.swap_remove(i));
+            }
+        }
+        l
+    }
+    /// The rows by what they're about.
+    fn made(&self, a: &App, which: u8) -> Vec<Line> {
         let s = &a.s;
-        match self.group {
+        match which {
             0 => vec![
                 pick(
                     "start on",
@@ -154,13 +237,6 @@ impl Settings {
                         a.s.by_hour = v;
                         a.home_by_hour();
                     },
-                ),
-                switch(
-                    "bird home",
-                    "The bird lives on Home",
-                    "It sits above where you are, hops along, and sleeps at night.",
-                    s.bird_home,
-                    |a, v| a.s.bird_home = v,
                 ),
                 switch("intro", "Opening animation", "Points of light, before the menu comes up. Any key skips it.", s.intro, |a, v| {
                     a.s.intro = v
@@ -271,6 +347,14 @@ impl Settings {
                 };
                 let hidden = s.hidden.len();
                 let mut l = vec![
+                    button(
+                        "order",
+                        "The order of the menu",
+                        &a.home.tabs[2.min(a.home.tabs.len())..].iter().map(|t| last(t)).collect::<Vec<_>>().join(", "),
+                        "arrow-up-down",
+                        "Change",
+                        |a| a.arrange_menu(),
+                    ),
                     Line {
                         bad: !lost.is_empty(),
                         ..button("sections", "Folders across the top", &about, "pencil", "Change", |a| {
@@ -322,7 +406,7 @@ impl Settings {
                         a.s.media = v;
                         a.renew_sections();
                     }),
-                    switch("tools", "Tools", "The study timer, the calendar, colours from pictures and your fonts.", s.tools, |a, v| {
+                    switch("tools", "Tools", "The sky of notes, the map, boards, the calendar and a hundred more.", s.tools, |a, v| {
                         a.s.tools = v;
                         a.renew_sections();
                     }),
@@ -1133,13 +1217,19 @@ impl App {
     }
     /// Other folders across the top.
     pub fn set_sections(&mut self, l: Vec<String>) {
+        // A new order of the folders counts, so it goes before the one made by hand.
+        self.s.menu_order.retain(|m| !l.contains(m));
+        if !self.s.menu_order.is_empty() {
+            let own = std::mem::take(&mut self.s.menu_order);
+            self.s.menu_order = l.iter().cloned().chain(own).collect();
+        }
         self.s.sections = l.clone();
         self.s.dirty = true;
         self.v.sections = l;
         self.renew();
         self.renew_sections();
     }
-    fn renew_sections(&mut self) {
+    pub fn renew_sections(&mut self) {
         self.s.dirty = true;
         let was = self.home.tab.clone();
         self.home.tabs = self.tabs();
@@ -1197,5 +1287,30 @@ impl App {
     pub fn open_setting(&mut self, group: usize, key: &'static str) {
         self.open_settings_at(group);
         self.ui.want = Some(id(("setting", key)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_setting_has_its_place() {
+        let text = include_str!("settings.rs");
+        let made = &text[text.find("fn made(").unwrap()..text.find("/// What a row can be turned to").unwrap()];
+        let keys: Vec<&str> = ORDER.iter().flat_map(|g| g.iter().map(|k| k.1)).collect();
+        for (i, k) in keys.iter().enumerate() {
+            assert!(!keys[..i].contains(k), "{k} is there twice");
+            assert!(made.contains(&format!("\"{k}\"")), "nothing makes {k}");
+        }
+        // Every row that's made is on a page.
+        for make in ["pick(", "switch(", "button(", "line("] {
+            for (at, _) in made.match_indices(make) {
+                let rest = made[at + make.len()..].trim_start();
+                if let Some(k) = rest.strip_prefix('"').and_then(|r| r.split('"').next()) {
+                    assert!(keys.contains(&k), "{k} is on no page");
+                }
+            }
+        }
     }
 }

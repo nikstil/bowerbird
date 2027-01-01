@@ -34,26 +34,110 @@ const fn new(
 }
 const BIG: [New; 12] = [
     new(
+        "sky looks",
+        "Ten skies",
+        "Trails at night, a city, a library, an airport. Press T in the sky.",
+        "orbit",
+        ("trails", 4),
+        "G",
+        |a| a.open_sky(None),
+    ),
+    new(
+        "flew",
+        "Fly over your map",
+        "Walk or fly through your own land, with the keys or a controller.",
+        "mountain",
+        ("horizon", 10),
+        "",
+        |a| a.open_tool("flyover"),
+    ),
+    new(
+        "sky time",
+        "Your notes through time",
+        "Press H in the sky and watch it grow from the first day.",
+        "history",
+        ("aurora", 2),
+        "",
+        |a| a.open_sky(None),
+    ),
+    new(
+        "sky read",
+        "Read in the sky",
+        "Space shows a note beside the map, so you don't lose your place.",
+        "book-open",
+        ("halo", 6),
+        "",
+        |a| a.open_sky(None),
+    ),
+    new("sky way", "From one note to another", "W finds the chain of links between two notes.", "route", ("contours", 3), "", |a| {
+        a.open_sky(None)
+    }),
+    new(
+        "menu order",
+        "Your own menu",
+        "Put the categories in your order, or by what you use most.",
+        "arrow-up-down",
+        ("ribbons", 5),
+        "",
+        |a| a.arrange_menu(),
+    ),
+    new("sky lights", "Lights", "L lights up what's new, forgotten, unlinked or about one subject.", "lightbulb", ("lights", 1), "", |a| {
+        a.open_sky(None)
+    }),
+    new("sky tour", "A guided tour", "It flies from note to note and tells you what each is about.", "play", ("weave", 8), "", |a| {
+        a.open_sky(None)
+    }),
+    new(
+        "sky picked",
+        "Many at once",
+        "Hold Shift and draw a box, then tag, move or link them together.",
+        "square-check",
+        ("facets", 7),
+        "",
+        |a| a.open_sky(None),
+    ),
+    new(
+        "sky missing",
+        "Notes that aren't there yet",
+        "Names you linked without a note, each one press away from being one.",
+        "file-plus",
+        ("crests", 5),
+        "",
+        |a| a.open_sky(None),
+    ),
+    new(
+        "sky places",
+        "Places to come back to",
+        "Hold Ctrl with 1 to 9 to keep a view, and press the number to return.",
+        "map-pin",
+        ("trails", 9),
+        "",
+        |a| a.open_sky(None),
+    ),
+    new("sky poster", "The sky as a poster", "Large enough to print, in the look you chose.", "image", ("aurora", 7), "", |a| {
+        a.open_sky(None)
+    }),
+];
+const MORE: [New; 142] = [
+    new(
         "revise",
         "Revision plan",
         "What is on each exam, spread over the days up to it. It replans when you miss one.",
         "graduation-cap",
-        ("trails", 1),
+        ("", 0),
         "",
         |a| a.open_revise(),
     ),
-    new("recall", "Picture cards", "Cover part of a design work, then name it, who made it and when.", "images", ("facets", 6), "", |a| {
+    new("recall", "Picture cards", "Cover part of a design work, then name it, who made it and when.", "images", ("", 0), "", |a| {
         a.open_recall()
     }),
-    new("work", "Work shelf", "Your latest Blender and Photoshop files, with their pictures.", "layers", ("weave", 8), "", |a| {
-        a.open_work()
-    }),
+    new("work", "Work shelf", "Your latest Blender and Photoshop files, with their pictures.", "layers", ("", 0), "", |a| a.open_work()),
     new(
         "snipped",
         "Screen snip",
         "Cut out part of the screen, draw on it, and keep it or float it.",
         "crop",
-        ("ribbons", 3),
+        ("", 0),
         "Ctrl+Shift+S",
         |a| a.snip(),
     ),
@@ -62,29 +146,25 @@ const BIG: [New; 12] = [
         "Window layouts",
         "Save where your floating windows are, such as for study, and bring them back.",
         "layout-dashboard",
-        ("crests", 5),
+        ("", 0),
         "Ctrl+Shift+L",
         |a| a.open_layouts(),
     ),
-    new("browser", "Browser without ads", "Any website inside the app, with ads and trackers kept out.", "globe", ("aurora", 2), "", |a| {
+    new("browser", "Browser without ads", "Any website inside the app, with ads and trackers kept out.", "globe", ("", 0), "", |a| {
         a.open_browser()
     }),
-    new("map studio", "Map studio", "Draw coasts, rivers and borders: that is your world map.", "mountain", ("horizon", 10), "", |a| {
+    new("map studio", "Map studio", "Draw coasts, rivers and borders: that is your world map.", "mountain", ("", 0), "", |a| {
         a.open_cartography()
     }),
-    new("kin", "Family trees", "Families and factions, drawn from what your notes say.", "users", ("halo", 6), "", |a| a.open_kin()),
-    new("portfolio", "Portfolio", "Pick your best work and get a clean page and a PDF.", "file-text", ("trails", 9), "", |a| {
-        a.open_portfolio()
-    }),
-    new("writing mode", "Writing mode", "Only your words, soft keys and a word goal.", "pencil", ("halo", 2), "Ctrl+Shift+W", |a| {
+    new("kin", "Family trees", "Families and factions, drawn from what your notes say.", "users", ("", 0), "", |a| a.open_kin()),
+    new("portfolio", "Portfolio", "Pick your best work and get a clean page and a PDF.", "file-text", ("", 0), "", |a| a.open_portfolio()),
+    new("writing mode", "Writing mode", "Only your words, soft keys and a word goal.", "pencil", ("", 0), "Ctrl+Shift+W", |a| {
         a.open_writing()
     }),
-    new("sketch pad", "Sketch pad", "Draw with the mouse or a pen, straight into a note.", "pencil", ("weave", 4), "Ctrl+Shift+D", |a| {
+    new("sketch pad", "Sketch pad", "Draw with the mouse or a pen, straight into a note.", "pencil", ("", 0), "Ctrl+Shift+D", |a| {
         a.open_sketch(None)
     }),
-    new("voice note", "Voice notes", "Hold F9 and talk. It lands in your Inbox.", "mic", ("ribbons", 5), "F9", |a| a.voice()),
-];
-const MORE: [New; 131] = [
+    new("voice note", "Voice notes", "Hold F9 and talk. It lands in your Inbox.", "mic", ("", 0), "F9", |a| a.voice()),
     new("explained", "Explain it back", "Say a topic in your own words, then see what you left out.", "pencil", ("", 0), "", |a| {
         a.open_tool("explain")
     }),
@@ -236,9 +316,7 @@ const MORE: [New; 131] = [
     new("timeline", "Timeline", "Everything with a year on one line: history, or your own world's.", "hourglass", ("", 0), "H", |a| {
         a.open_times(None)
     }),
-    new("sky", "Sky of notes", "Your notes as a star chart, with its own drawing for each kind.", "orbit", ("", 0), "G", |a| {
-        a.open_sky(None)
-    }),
+    new("sky", "Sky of notes", "All your notes and how they hang together, in ten looks.", "orbit", ("", 0), "G", |a| a.open_sky(None)),
     new(
         "answered",
         "Answers in a card",
@@ -386,16 +464,13 @@ const MORE: [New; 131] = [
         a.open_ring(false)
     }),
     new("hourly", "Home by the hour", "School in the morning, Games in the evening.", "clock", ("", 0), "", |a| {
-        a.open_settings_named("Sections")
+        a.open_settings_named("Menu")
     }),
     new("homes", "Home from other consoles", "Blades, a grid or a single row instead of the cross.", "layout-grid", ("", 0), "", |a| {
         a.open_settings_named("Look")
     }),
     new("cityrain", "City in the rain", "A skyline behind the menu, with a citadel drifting over.", "sparkles", ("", 0), "", |a| {
         a.open_looks()
-    }),
-    new("perched", "A bird on Home", "It walks your tiles, sleeps at night and looks up when you're back.", "bird", ("", 0), "", |a| {
-        a.show_tab("Home")
     }),
     new("stories", "Every piece has a story", "Press a coin in the bower to see what it was for.", "bird", ("", 0), "", |a| a.open_bower()),
     new(

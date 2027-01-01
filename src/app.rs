@@ -74,6 +74,16 @@ pub trait View {
     fn writes(&mut self, _a: &App) -> Option<crate::typing::Writes<'_>> {
         None
     }
+    /// Whether the sticks of a controller fly here. It asks `pad::grip` where to.
+    fn flies(&self) -> bool {
+        false
+    }
+    /// Whether the pointer is hidden and stays where it is, and moving the mouse looks around instead.
+    fn grabs(&self) -> bool {
+        false
+    }
+    /// How far the mouse went while the page has it.
+    fn turned(&mut self, _a: &mut App, _dx: f32, _dy: f32) {}
     /// Whether letters are typed here, instead of doing something.
     fn typing(&self) -> bool {
         false
@@ -269,6 +279,8 @@ pub enum Event {
     /// Whether Ctrl and Shift are down, for what the mouse does next.
     Mods(bool, bool),
     Move(f32, f32),
+    /// The mouse was moved while the page has it.
+    Turn(f32, f32),
     Down(f32, f32),
     Release(f32, f32),
     /// The middle button went down or up.
@@ -1037,6 +1049,11 @@ impl App {
                     && self.typing()
                 {
                     self.with(i, |v, a| v.text(a, &t));
+                }
+            }
+            Event::Turn(x, y) => {
+                if let Some(i) = self.top_at() {
+                    self.with(i, |v, a| v.turned(a, x, y));
                 }
             }
             Event::Move(x, y) => {

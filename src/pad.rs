@@ -6,7 +6,7 @@ use std::{
     collections::HashMap,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicIsize, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU32, Ordering::Relaxed},
     },
     thread,
     time::Instant,
@@ -36,6 +36,8 @@ pub enum Says {
     Up,
     /// A stick that scrolls, in steps of a mouse wheel.
     Roll(Kind, f32, f32),
+    /// A stick is being held while you fly: where it points is in `grip`.
+    Fly(Kind),
     /// How full its battery is, in percent, and whether it's charging.
     Power(u8, bool),
     /// Couch mode asks for Bowerbird, or for the on-screen keyboard.
@@ -60,6 +62,7 @@ pub const OPTIONS: u32 = 8192;
 pub const CENTRE: u32 = 16384;
 /// The left stick pressed in: the floating windows.
 pub const FLOATS: u32 = 32768;
+pub const L3: u32 = FLOATS;
 const COUNT: usize = 16;
 /// These go on while you hold them, and these do while you type.
 const AGAIN: u32 = LEFT | RIGHT | UP | DOWN | L2 | R2;
@@ -272,6 +275,29 @@ fn speed(v: f32) -> f32 {
     let a = v.abs();
     if a < 0.18 { 0.0 } else { ((a - 0.18) / 0.82).powf(1.7) * 13.0 * v.signum() }
 }
+/// How the sticks and buttons are while you fly over something, for pages that ask for each picture where you're going.
+static GRIP: ([AtomicI32; 4], AtomicU32) = ([const { AtomicI32::new(0) }; 4], AtomicU32::new(0));
+/// With the middle taken out, so a stick that isn't held stands still, and finer near the middle than at the edge.
+fn steady((x, y): (f32, f32)) -> (f32, f32) {
+    let d = x.hypot(y);
+    if d < 0.16 {
+        return (0.0, 0.0);
+    }
+    let k = ((d.min(1.0) - 0.16) / 0.84).powf(1.5) / d;
+    (x * k, y * k)
+}
+pub fn keep_grip(n: Now) {
+    let (l, r) = (steady(n.left), steady(n.right));
+    for (to, v) in GRIP.0.iter().zip([l.0, l.1, r.0, r.1]) {
+        to.store((v * 10000.0) as i32, Relaxed);
+    }
+    GRIP.1.store(n.on, Relaxed);
+}
+/// The two sticks, and which buttons are held. All of it stays at rest unless a page that flies is open.
+pub fn grip() -> Now {
+    let v = |i: usize| GRIP.0[i].load(Relaxed) as f32 / 10000.0;
+    Now { on: GRIP.1.load(Relaxed), left: (v(0), v(1)), right: (v(2), v(3)) }
+}
 fn rolls(n: &Now, reading: bool) -> (f32, f32) {
     let y = speed(n.right.1);
     (speed(n.right.0), if reading && y == 0.0 && n.left.1.abs() > n.left.0.abs() { speed(n.left.1) } else { y })
@@ -282,6 +308,7 @@ struct Door {
     front: AtomicBool,
     reading: AtomicBool,
     typing: AtomicBool,
+    flying: AtomicBool,
 }
 const LOOK: u32 = WM_APP + 1;
 const TAP: u32 = WM_APP + 2;
@@ -297,6 +324,7 @@ impl Pad {
             front: AtomicBool::new(false),
             reading: AtomicBool::new(false),
             typing: AtomicBool::new(false),
+            flying: AtomicBool::new(false),
         });
         let d = door.clone();
         Pad {
@@ -324,6 +352,12 @@ impl Pad {
     }
     pub fn reading(&self, on: bool) {
         self.door.reading.store(on, Relaxed);
+    }
+    /// The sticks fly over something instead of pressing and scrolling.
+    pub fn flying(&self, on: bool) {
+        if self.door.flying.swap(on, Relaxed) != on {
+            keep_grip(Now::default());
+        }
     }
     /// The keyboard is on the screen.
     pub fn typing(&self, on: bool) {
@@ -697,15 +731,28 @@ unsafe fn run(door: &Door, mut say: impl FnMut(Says)) {
                     .chain(xbox.iter_mut().enumerate().filter(|x| x.1.there).map(|(i, x)| (Kind::Xbox, i as isize, x.now, &mut x.hands)));
                 for (kind, id, now, hands) in list {
                     hands.typing = door.typing.load(Relaxed);
+                    let flying = door.flying.load(Relaxed);
+                    let all = now;
+                    let now = if flying { Now { on: now.on, ..Default::default() } } else { now };
                     let (presses, up) = hands.step(&now, t, reading);
                     let (x, y) = rolls(&now, reading);
-                    busy |= hands.busy() || x != 0.0 || y != 0.0;
+                    let away = flying && (steady(all.left) != (0.0, 0.0) || steady(all.right) != (0.0, 0.0));
+                    busy |= hands.busy() || x != 0.0 || y != 0.0 || away;
                     let mine = last.is_none_or(|l| (l.0, l.1) == (kind, id) || t - l.2 > 0.4);
                     if !mine {
                         continue;
                     }
-                    if !presses.is_empty() || x != 0.0 || y != 0.0 {
+                    if !presses.is_empty() || x != 0.0 || y != 0.0 || away {
                         last = Some((kind, id, t));
+                    }
+                    if flying {
+                        let before = grip();
+                        keep_grip(all);
+                        // The page goes on by itself as long as it's held. It only has to hear when that begins.
+                        if away && before.left == (0.0, 0.0) && before.right == (0.0, 0.0) || all.on != before.on && all.on & (L2 | R2) != 0
+                        {
+                            say(Says::Fly(kind));
+                        }
                     }
                     for p in presses {
                         say(Says::Key(kind, p));

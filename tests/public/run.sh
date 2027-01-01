@@ -3,7 +3,7 @@
 #   cargo build && bash tests/public/run.sh            all of them
 #   bash tests/public/run.sh menu world                only these
 # Pictures of what was on the screen are left in target/public/<name>/shots.
-cd "$(dirname "$0")"; HERE="$(pwd)"; OUT="$HERE/../../target/public"; EXE="$HERE/../../target/debug/bowerbird.exe"
+cd "$(dirname "$0")"; HERE="$(pwd)"; OUT="$HERE/../../target/public"; EXE="$HERE/../../target/${BUILD:-debug}/bowerbird.exe"
 [ -x "$EXE" ] || { echo "Build it first: cargo build"; exit 1; }
 [ $# = 0 ] && set -- $(ls "$HERE"/*.txt | xargs -n1 basename | sed 's/\.txt$//')
 wrong=0

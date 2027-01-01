@@ -25,7 +25,7 @@ impl App {
                 self.page(p)
             }
             "citycut" => self.page(city::CityPage::default()),
-            "flyover" => self.page(fly::FlyPage::default()),
+            "flyover" => self.page(fly::FlyPage::new()),
             _ => {}
         }
     }

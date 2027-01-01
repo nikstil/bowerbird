@@ -36,10 +36,10 @@ pub const WIDGETS: [(&str, &str, &str, &str); 19] = [
     ("studied", "Focus", "timer", "Your last seven days"),
     ("picture", "Picture of the day", "image", "One of your own each day"),
 ];
-fn words_of(t: &str) -> Vec<String> {
+pub fn words_of(t: &str) -> Vec<String> {
     fold(t).split_whitespace().map(String::from).collect()
 }
-fn fits(text: &str, words: &[String]) -> bool {
+pub fn fits(text: &str, words: &[String]) -> bool {
     let t = fold(text);
     words.iter().all(|w| t.contains(w))
 }
@@ -66,6 +66,12 @@ impl App {
         crate::search::Search::open_page_of(self, name)
     }
     pub fn open_item(&mut self, i: &Item) {
+        // So the menu can be put in order by what you use.
+        if !matches!(i.what, What::Welcome | What::Empty | What::Place(_)) {
+            let from = if i.section.is_empty() { self.home.tab.clone() } else { i.section.clone() };
+            *self.s.visits.entry(from).or_default() += 1;
+            self.s.dirty = true;
+        }
         match i.what.clone() {
             What::Empty if i.id == "add:Games" => self.choose_program(true),
             What::Empty if i.id == "add:Media" => self.add_album(),
@@ -100,6 +106,10 @@ impl App {
             What::Note(p) => self.open_note(&p, None),
             What::Todos => self.open_todos(),
             What::Library => self.open_shelf("", None),
+            What::More if i.id == "all:Tools" => {
+                self.show_tab(crate::tools::TOOLS);
+                self.set_tool_group(crate::groups::EVERY);
+            }
             What::More => self.open_shelf(&i.section, None),
             What::Thing(t) => self.launch(&t),
         }
@@ -377,6 +387,7 @@ impl App {
             }
             _ => {}
         }
+        self.pin_options(o, i);
         if p == "Inbox.md" {
             o.add("list-checks", "Sort it, one by one", |a| a.sort_inbox());
         }
@@ -418,24 +429,23 @@ impl App {
         }
         {
             let q = s();
-            o.add("orbit", "Its place among your notes", move |a| a.open_sky(Some(&q)));
+            o.add("orbit", "Show in the sky of notes", move |a| a.open_sky(Some(&q)));
         }
         if !i.index && self.line_with(p).is_some() {
             let q = s();
             o.add("hourglass", "Show on the timeline", move |a| a.show_on_line(&q));
         }
         o.gap();
-        self.pin_options(o, i);
+        if !i.index && !quiet {
+            let q = s();
+            o.add("text-cursor-input", "Rename…", move |a| a.rename(&q));
+        }
         let (q, x) = (s(), i.clone());
         o.add("image", "Picture…", move |a| {
             let mut m = Options::new("Picture", at);
             a.picture_options(&mut m, &x, &q);
             a.open(m);
         });
-        if !i.index && !quiet {
-            let q = s();
-            o.add("text-cursor-input", "Rename…", move |a| a.rename(&q));
-        }
         let (q, index) = (s(), i.index || quiet);
         o.add("ellipsis", "More…", move |a| {
             let mut m = Options::new(stem(&q), at);

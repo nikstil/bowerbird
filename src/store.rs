@@ -195,14 +195,16 @@ pub struct Store {
     pub opened: Vec<(String, i64)>,
     pub spots: HashMap<String, Spot>,
     pub last: HashMap<String, String>,
-    /// Which group of tools is showing (0: all), whether unused ones are hidden, and which have been opened.
-    pub tool_group: u8,
+    /// Which group of tools is showing (0: the ones you use most), whether unused ones are hidden, which have been opened and how often.
+    pub tool_row: u8,
+    pub tool_uses: std::collections::BTreeMap<String, u32>,
+    /// The categories of the menu in your own order, and how often you opened something in each.
+    pub menu_order: Vec<String>,
+    pub visits: std::collections::BTreeMap<String, u32>,
     /// Home starts on the category that suits the time of day.
     pub by_hour: bool,
     /// 0: the cross. 1: blades. 2: a grid. 3: a row.
     pub home_style: u8,
-    /// The bird lives on Home.
-    pub bird_home: bool,
     pub tidy_tools: bool,
     pub tools_used: std::collections::BTreeSet<String>,
     pub own: Vec<Own>,
@@ -278,17 +280,19 @@ impl Default for Store {
     fn default() -> Self {
         Store {
             own_accent: String::new(),
-            tool_group: 0,
+            tool_row: 0,
+            tool_uses: Default::default(),
+            menu_order: vec![],
+            visits: Default::default(),
             by_hour: false,
             home_style: 0,
-            bird_home: true,
             tidy_tools: false,
             tools_used: Default::default(),
             updates: false,
             crash_seen: 0,
             vault: String::new(),
             name: String::new(),
-            sections: ["World", "Projects", "School"].map(String::from).to_vec(),
+            sections: ["World", "School", "Projects"].map(String::from).to_vec(),
             games: true,
             apps: true,
             media: true,
@@ -411,6 +415,7 @@ impl Store {
         if !there {
             (s.tour_due, s.dirty) = (true, true);
         }
+        s.reorder();
         if s.known < KNOWN {
             s.news = there;
             s.new_cards();
@@ -420,6 +425,27 @@ impl Store {
         s
     }
     /// Puts the cards that came later in their places. An empty row was meant to be empty.
+    /// Settings from before 3.8: what you've opened so far tells which tools you use most, and the sections take their new order unless you
+    /// had chosen one yourself.
+    fn reorder(&mut self) {
+        if !self.tool_uses.is_empty() || self.tools_used.is_empty() {
+            return;
+        }
+        for k in &self.tools_used {
+            let said = match k.as_str() {
+                "cartography" => "map studio",
+                "times" => "timeline",
+                "quick" => "quickbar",
+                k => k,
+            };
+            let n = self.counts.get(said).map_or(1, |n| (*n as u32).max(1));
+            self.tool_uses.insert(k.clone(), n);
+        }
+        if self.sections == ["World", "Projects", "School"] {
+            self.sections = ["World", "School", "Projects"].map(String::from).to_vec();
+        }
+        self.dirty = true;
+    }
     fn new_cards(&mut self) {
         if self.widgets.is_empty() {
             return;

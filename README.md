@@ -11,6 +11,7 @@ It is named after the bird that builds a display out of the things it finds.
 
 | | |
 |---|---|
+| ![The sky of notes](docs/sky.png) | ![Flying over a map](docs/flight.png) |
 | ![A world](docs/world.png) | ![Who knows what](docs/knows.png) |
 
 ## Getting it
@@ -24,7 +25,7 @@ drive. It needs Windows 10 or 11 with the WebView2 runtime, which Windows 11 has
 ## What it does
 
 - **Notes:** reads a folder of Markdown notes, such as an Obsidian vault: to-dos, exams, projects, links, pictures, a calendar, a timeline and
-  your notes as a star chart. Every change it makes can be undone.
+  a map of all your notes in ten looks. Every change it makes can be undone.
 - **Studying:** revision plans up to an exam, study cards, picture cards, a focus timer.
 - **World building:** places, characters and factions, a map you draw yourself, family trees.
 - **Games and programs:** installed Steam games with their trophies and play time, your programs and latest files.

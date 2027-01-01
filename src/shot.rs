@@ -332,6 +332,26 @@ impl Run<'_> {
                 self.wait(0.3);
             }
             // to the tile of a note, wherever it is
+            // the sticks of a controller, until the next "push": left, right (to the side and down, both from -1 to 1) and which buttons are held
+            "push" => {
+                let n: Vec<f32> = rest.split_whitespace().filter_map(|w| w.parse().ok()).collect();
+                let at = |i: usize| n.get(i).copied().unwrap_or(0.0);
+                let on = rest.split_whitespace().filter(|w| w.parse::<f32>().is_err()).map(pad_of).fold(0, |a, b| a | b);
+                self.a.pad = self.a.pad.or(Some(crate::pad::Kind::PlayStation));
+                self.a.ui.moving = true;
+                crate::pad::keep_grip(crate::pad::Now { on, left: (at(0), at(1)), right: (at(2), at(3)) });
+            }
+            // the tile with this name in the list that's showing
+            "on" => match self.a.home.items.iter().position(|i| i.id == rest) {
+                Some(i) => {
+                    self.a.select(i, true);
+                    self.wait(0.1);
+                }
+                None => {
+                    self.bad += 1;
+                    println!("FAIL line {}: there's no {rest} here", self.line);
+                }
+            },
             "at" => {
                 let i = rest.strip_prefix("tool:").and_then(|t| self.a.tool_item(t)).unwrap_or_else(|| self.a.note_item(rest));
                 self.a.show_tab(&i.section);
@@ -491,6 +511,9 @@ impl Run<'_> {
                     }
                 }
             }
+            // Holds keys down, by their numbers, until "down" without any.
+            "down" => self.a.os.held = nums.iter().map(|n| *n as i32).collect(),
+            "turn" => self.event(Event::Turn(nums[0], nums[1])),
             "vk" => {
                 for k in rest.split_whitespace() {
                     unsafe {
@@ -1041,6 +1064,11 @@ impl Run<'_> {
                 self.wait(0.05);
             }
             // opens a page of the app by its name
+            // the settings, on one of their pages
+            "settings" => {
+                self.a.open_settings_named(rest);
+                self.wait(0.3);
+            }
             "open" => {
                 self.a.open_named(rest);
                 self.wait(0.1);
