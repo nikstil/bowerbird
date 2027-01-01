@@ -279,7 +279,7 @@ impl App {
         let art = if self.s.style.back.is_empty() {
             format!(
                 "paint {} {}",
-                crate::looks::PAINTINGS[crate::paint::seed_of(name) as usize % 14],
+                crate::looks::PAINTINGS[crate::paint::seed_of(name) as usize % crate::looks::PAINTINGS.len()],
                 crate::paint::seed_of(name) / 14 % 12
             )
         } else {

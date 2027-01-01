@@ -411,6 +411,9 @@ impl View for CoverPage {
         }
         a.draw_hints(&self.hints(a));
     }
+    fn mouse_passes(&self) -> bool {
+        false
+    }
     fn mouse(&mut self, a: &mut App, m: Mouse) -> bool {
         let s = self.shown;
         let inside = |x: f32, y: f32| (x.within(s.x, s.right()), y.within(s.y, s.bottom()));

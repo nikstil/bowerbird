@@ -38,6 +38,9 @@ pub enum Says {
     Roll(Kind, f32, f32),
     /// How full its battery is, in percent, and whether it's charging.
     Power(u8, bool),
+    /// Couch mode asks for Bowerbird, or for the on-screen keyboard.
+    Home,
+    Keyboard,
 }
 
 pub const LEFT: u32 = 1;
@@ -477,11 +480,16 @@ unsafe fn run(door: &Door, mut say: impl FnMut(Says)) {
         let clock = Instant::now();
         let (mut sony, mut xbox): (HashMap<isize, Option<Sony>>, [Box360; 4]) = Default::default();
         let mut front = false;
+        let mut listening = false;
+        let mut drive = crate::couch::Drive::default();
+        let mut game = (-9.0, false);
         let mut looked = -9.0;
         let mut last: Option<(Kind, isize, f64)> = None;
         let mut stop: Option<f64> = None;
         let mut buffer = vec![0u64; 160];
         let mut before = 0.0;
+        // When a controller last did something.
+        let mut stirred = 0.0;
         let mut wait = 0;
         let mut said: Option<(u8, bool)> = None;
         let mut asked = -99.0;
@@ -573,9 +581,20 @@ unsafe fn run(door: &Door, mut say: impl FnMut(Says)) {
                 }
             }
             let on = door.front.load(Relaxed);
+            // Couch mode: the controller runs the laptop while something else is in front.
+            let couch = !on && crate::couch::ON.load(Relaxed);
+            if (on || couch) != listening {
+                listening = on || couch;
+                listen(h, listening);
+                looked = -9.0;
+            }
+            if !couch {
+                for d in drive.stop() {
+                    crate::couch::perform(d);
+                }
+            }
             if on != front {
                 front = on;
-                listen(h, on);
                 looked = -9.0;
                 for s in sony.values_mut().flatten() {
                     s.hands.fresh = true;
@@ -588,6 +607,49 @@ unsafe fn run(door: &Door, mut say: impl FnMut(Says)) {
             let step = (t - before).min(0.05) as f32;
             before = t;
             let mut busy = stop.is_some();
+            let mut stirs = busy;
+            if couch {
+                let look = t - looked > 3.0;
+                if look {
+                    looked = t;
+                }
+                for (i, x) in xbox.iter_mut().enumerate() {
+                    if !x.there && !look {
+                        continue;
+                    }
+                    let mut s = XINPUT_STATE::default();
+                    x.there = XInputGetState(i as u32, &mut s) == 0;
+                    x.now = if x.there { read_xbox(&s.Gamepad) } else { Now::default() };
+                }
+                // The first controller that's doing something.
+                let now = sony
+                    .values()
+                    .flatten()
+                    .filter(|s| s.heard > 0.0 && t - s.heard < 20.0)
+                    .map(|s| s.now)
+                    .chain(xbox.iter().filter(|x| x.there).map(|x| x.now))
+                    .find(|n| n.on != 0 || n.left.0.abs().max(n.left.1.abs()) > 0.16 || n.right.0.abs().max(n.right.1.abs()) > 0.2)
+                    .unwrap_or_default();
+                if t - game.0 > 0.5 {
+                    game = (t, crate::couch::game_in_front());
+                }
+                if game.1 {
+                    for d in drive.stop() {
+                        crate::couch::perform(d);
+                    }
+                } else {
+                    for d in drive.step(&now, t, step) {
+                        crate::couch::perform(d);
+                        match d {
+                            crate::couch::Do::Home => say(Says::Home),
+                            crate::couch::Do::Keyboard => say(Says::Keyboard),
+                            _ => {}
+                        }
+                    }
+                }
+                busy |= drive.busy();
+                stirs |= busy;
+            }
             if front {
                 let reading = door.reading.load(Relaxed);
                 let look = t - looked > 3.0;
@@ -655,12 +717,20 @@ unsafe fn run(door: &Door, mut say: impl FnMut(Says)) {
                         say(Says::Roll(kind, x * step, y * step));
                     }
                 }
+                stirs |= busy;
                 busy |= xbox.iter().any(|x| x.there);
             }
+            if stirs || stop.is_some() {
+                stirred = t;
+            }
             wait = if busy {
-                8
+                // One that lies on the table is asked less often: the first press of it counts a moment later.
+                if t - stirred > 20.0 { 24 } else { 8 }
             } else if front {
                 3100
+            } else if couch {
+                // (A PlayStation controller wakes this itself.)
+                if xbox.iter().any(|x| x.there) { 30 } else { 600 }
             } else {
                 u32::MAX
             };

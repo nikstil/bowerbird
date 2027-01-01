@@ -1,0 +1,13 @@
+# The world workshop, and a fact written into a character.
+home
+wait 3
+open Who knows what
+settle
+expect view workshop
+shot shots/knows.png
+key Esc
+settle
+open Map studio
+settle
+expect view cartography
+key Esc

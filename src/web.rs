@@ -44,6 +44,10 @@ pub enum Says {
     Google(u32),
     /// Ctrl+P was pressed in a page.
     Pop(u32),
+    /// A key of the Browser was pressed in a page: t, w, a tab, or k.
+    Key(u32, char),
+    /// What was selected in a page, to keep.
+    Clip(u32, String),
     Whole(u32, bool),
     Plays(u32, bool),
     Died(u32, bool),
@@ -788,6 +792,19 @@ unsafe fn prepare(t: &Tab, c: &ICoreWebView2Controller, kept: &str, icon: bool, 
                     window::tell(Got::Close);
                     return Ok(());
                 }
+                // The Browser's own keys, and Ctrl+Shift+K to keep what's selected.
+                let browser_key = match (vk, ctrl, shift, alt) {
+                    (0x54, true, false, false) => Some('t'),
+                    (0x57, true, false, false) => Some('w'),
+                    (0x09, true, false, false) => Some('\t'),
+                    (0x4B, true, true, false) => Some('k'),
+                    _ => None,
+                };
+                if let Some(c) = browser_key {
+                    a.SetHandled(true)?;
+                    say(Says::Key(n, c));
+                    return Ok(());
+                }
                 // Ctrl+P floats the page, or brings a floating one back.
                 if vk == 0x50 && ctrl && !shift && !alt {
                     a.SetHandled(true)?;
@@ -841,6 +858,63 @@ impl App {
             a.open_web(&thing, (!own).then_some(at.as_str()));
             false
         }));
+    }
+    /// Asks the page for what's selected, to put in your Inbox.
+    pub fn web_clip(&mut self, n: u32) {
+        let Some(v) = self.web.tab(n).and_then(|x| x.view.clone()) else { return };
+        unsafe {
+            let _ = v.ExecuteScript(
+                &HSTRING::from("String(window.getSelection()).slice(0, 4000)"),
+                &ExecuteScriptCompletedHandler::create(Box::new(move |_, result| {
+                    say(Says::Clip(n, result));
+                    Ok(())
+                })),
+            );
+        }
+    }
+    /// What came back: the words as JSON.
+    pub fn keep_clip(&mut self, n: u32, picked: &str) {
+        let words: String = serde_json::from_str(picked).unwrap_or_default();
+        if words.trim().is_empty() {
+            return self.toasts.problem("Select some words on the page first.");
+        }
+        let Some((name, at)) = self.web.tab(n).map(|x| (x.name.clone(), x.at.clone())) else { return };
+        self.save_clip(&words, &name, &at);
+    }
+    pub fn save_clip(&mut self, words: &str, name: &str, at: &str) {
+        self.s.add("clipped");
+        let quoted: Vec<String> = words.trim().lines().map(|l| format!("> {}", l.trim())).collect();
+        // Brackets in a title would break the link; a space or bracket in an address too.
+        let title = name.replace(['[', ']'], "").trim().to_string();
+        let link = at.replace(' ', "%20").replace('(', "%28").replace(')', "%29");
+        let (y, m, d) = civil(self.now);
+        let block = format!(
+            "{}\n> — [{}]({link}), {d} {} {y}\n",
+            quoted.join("\n"),
+            if title.is_empty() { "The page" } else { &title },
+            MONTHS[(m as usize).saturating_sub(1).min(11)]
+        );
+        if self.v.note("Inbox.md").is_none() {
+            if let Err(e) = self.v.create("Inbox.md", b"") {
+                return self.toasts.problem(format!("Your Inbox couldn't be made: {e}"));
+            }
+            self.renew();
+        }
+        let done = self.change("Inbox.md", "It's out of your Inbox again.", |t| {
+            let nl = if t.contains("\r\n") { "\r\n" } else { "\n" };
+            let gap = if t.is_empty() {
+                String::new()
+            } else if t.ends_with(nl) {
+                nl.to_string()
+            } else {
+                format!("{nl}{nl}")
+            };
+            Some(format!("{t}{gap}{}", block.replace('\n', nl)))
+        });
+        if done {
+            self.sound(Sound::Saved);
+            self.toasts.with("check", "Kept in your Inbox.", Act::None);
+        }
     }
     pub fn open_web(&mut self, t: &Rc<Thing>, at: Option<&str>) {
         self.log.push(format!("web {}", t.title));
@@ -935,12 +1009,13 @@ impl App {
             crate::shield::start(self.data.join("adblock"), !self.testing || std::env::var_os("BOWERBIRD_LISTS").is_some());
         }
         // Floating pages have windows of their own, they don't count here.
-        while self.web.tabs.iter().filter(|x| x.out.is_none()).count() >= 3
+        let browsing = |x: &Tab| crate::browser::is_browser(&x.id);
+        while self.web.tabs.iter().filter(|x| x.out.is_none() && !browsing(x)).count() >= 3
             && let Some(old) = self
                 .web
                 .tabs
                 .iter()
-                .filter(|x| x.out.is_none() && x.left.is_some() && !x.plays && !x.media.as_ref().is_some_and(|m| m.on))
+                .filter(|x| x.out.is_none() && !browsing(x) && x.left.is_some() && !x.plays && !x.media.as_ref().is_some_and(|m| m.on))
                 // (Gemini goes last: your chat is in it.)
                 .min_by(|a, b| {
                     let worth = |x: &Tab| (x.id == crate::tools::GEMINI, x.media.is_some());
@@ -1204,7 +1279,10 @@ impl App {
             }
             Says::Opens(n, u) => {
                 let near = self.web.tab(n).is_some_and(|x| same_site(&x.at, &u));
-                if near && let Some(v) = self.web.tab(n).and_then(|x| x.view.clone()) {
+                if u.starts_with("http") && self.web.tab(n).is_some_and(|x| crate::browser::is_browser(&x.id) && x.out.is_none()) {
+                    // In the Browser, a link for a new window gets a new page of its own.
+                    self.browser_new(Some(&u));
+                } else if near && let Some(v) = self.web.tab(n).and_then(|x| x.view.clone()) {
                     unsafe {
                         let _ = v.Navigate(&HSTRING::from(u));
                     }
@@ -1212,6 +1290,17 @@ impl App {
                     self.open_outside(&u);
                 }
             }
+            Says::Key(n, 'k') => self.web_clip(n),
+            Says::Key(n, c) => {
+                if self.web.tab(n).is_some_and(|x| crate::browser::is_browser(&x.id) && x.out.is_none()) {
+                    match c {
+                        't' => self.browser_new(None),
+                        'w' => self.browser_close(),
+                        _ => self.browser_next(),
+                    }
+                }
+            }
+            Says::Clip(n, picked) => self.keep_clip(n, &picked),
             Says::Pop(n) => match self.float_of(n) {
                 Some(w) => self.dock_float(w),
                 None => self.pop_out(),
@@ -1656,6 +1745,17 @@ fn ask_still(t: &Tab) {
     }
 }
 impl Web {
+    /// The Browser's pages that are open: id, number and title, in the order they were opened.
+    pub fn browser_tabs(&self) -> Vec<(String, u32, String)> {
+        let mut all: Vec<(String, u32, String)> = self
+            .tabs
+            .iter()
+            .filter(|t| crate::browser::is_browser(&t.id) && t.out.is_none())
+            .map(|t| (t.id.clone(), t.n, if t.name.is_empty() || t.name == "Browser" { "Start".into() } else { t.name.clone() }))
+            .collect();
+        all.sort_by_key(|t| t.1);
+        all
+    }
     /// The tile of the page that's on the screen.
     pub fn open_id(&self) -> Option<String> {
         let n = self.last?;
@@ -1685,7 +1785,7 @@ impl WebPage {
         (self.n, self.thing.clone())
     }
     fn browser(&self) -> bool {
-        self.thing.id == crate::browser::BROWSER
+        crate::browser::is_browser(&self.thing.id)
     }
     /// Starts typing an address.
     pub fn edit_address(&mut self, a: &mut App) {
@@ -1866,6 +1966,7 @@ impl View for WebPage {
                 *x += bw + 6.0 * d;
             };
             button(a, &mut x, "web menu", "house", "Menu", true, act(|a| a.back()));
+            let pages = if self.browser() { a.web.browser_tabs() } else { vec![] };
             button(
                 a,
                 &mut x,
@@ -1888,6 +1989,23 @@ impl View for WebPage {
                     a.with_view::<WebPage, _>(|p, a| p.reload(a));
                 }),
             );
+            // The Browser's pages, each with its number and a few letters of its name.
+            if !pages.is_empty() {
+                let room_for = if pages.len() > 3 { 5 } else { 12 };
+                for (i, (tab, n, title)) in pages.iter().enumerate() {
+                    let short: String = title.chars().take(room_for).collect();
+                    let label = format!("{}  {}", i + 1, short.trim());
+                    let from = x;
+                    let to = tab.clone();
+                    let key = ["web tab 1", "web tab 2", "web tab 3", "web tab 4", "web tab 5", "web tab 6"][i.min(5)];
+                    button(a, &mut x, key, "globe", &label, true, act(move |a| a.browse(&to, None)));
+                    if *n == self.n {
+                        a.g.frame(r(from, y, x - from - 6.0 * d, bh), 8.0 * d, 1.5 * d, accent(0.95));
+                    }
+                }
+                button(a, &mut x, "web tab new", "plus", "", pages.len() < crate::browser::TABS, act(|a| a.browser_new(None)));
+                button(a, &mut x, "web tab close", "x", "", true, act(|a| a.browser_close()));
+            }
             let mut right = if a.framed && !a.filled { a.left_of_window() } else { w - pad + 6.0 * d };
             right -= 40.0 * d;
             let mut rx = right;
@@ -1937,6 +2055,16 @@ impl View for WebPage {
                 let from = at.clone();
                 button(a, &mut rx, "web accounts", "key-round", "", true, act(move |a| a.open_accounts(Some(&from))));
             }
+            if at.starts_with("http") && !own {
+                let n = self.n;
+                right -= 40.0 * d;
+                let mut rx = right;
+                button(a, &mut rx, "web clip", "scissors", "", true, act(move |a| a.web_clip(n)));
+                right -= 40.0 * d;
+                let mut rx = right;
+                let link = at.clone();
+                button(a, &mut rx, "web phone", "smartphone", "", true, act(move |a| a.open_phone(&link)));
+            }
             if let Some((said, ..)) = a.timer_said() {
                 let t = font(14.0 * d).weight(500);
                 let bw = 41.0 * d + a.g.wide(&said, t) + 8.0 * d;
@@ -1959,6 +2087,10 @@ impl View for WebPage {
                     ("web accounts", "Bring your account over from Firefox"),
                     ("web outside", "Open in your browser"),
                     ("web float", "Float it (Ctrl+P)"),
+                    ("web clip", "Keep the selected words in your Inbox (Ctrl+Shift+K)"),
+                    ("web phone", "Send this link to your phone"),
+                    ("web tab new", "New page (Ctrl+T)"),
+                    ("web tab close", "Close this page (Ctrl+W)"),
                 ];
                 a.toasts.shows().or_else(|| named.iter().find(|n| a.ui.hot(id(n.0))).map(|n| n.1.to_string()))
             };
@@ -2108,6 +2240,18 @@ impl View for WebPage {
         }
         if self.browser() && (p.ctrl && p.key == Key::Char('l') || p.pad && p.key == Key::Char('/')) {
             self.edit_address(a);
+            return true;
+        }
+        if p.ctrl && p.shift && matches!(p.key, Key::Char('k' | 'K')) {
+            a.web_clip(self.n);
+            return true;
+        }
+        if self.browser() && p.ctrl && matches!(p.key, Key::Char('t' | 'w') | Key::Tab) {
+            match p.key {
+                Key::Char('t') => a.browser_new(None),
+                Key::Char('w') => a.browser_close(),
+                _ => a.browser_next(),
+            }
             return true;
         }
         if p.pad {

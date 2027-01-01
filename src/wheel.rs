@@ -402,6 +402,9 @@ impl View for Wheel {
     fn wheel(&mut self, _a: &mut App, _dx: f32, dy: f32) {
         self.v = (self.v - dy * 0.03).within(0.05, 1.0);
     }
+    fn mouse_passes(&self) -> bool {
+        false
+    }
     fn mouse(&mut self, a: &mut App, m: Mouse) -> bool {
         match m {
             Mouse::Down(x, y) if (x - self.place.cx()).hypot(y - self.place.cy()) <= self.place.w / 2.0 => {

@@ -87,8 +87,8 @@ impl PractisePage {
         let n = p.on.len();
         let plot = r(b.x + pad, b.y + pad + small.size * 2.5, b.w - pad * 2.0, b.h - pad * 2.0 - small.size * 4.4);
         let step = plot.w / n as f32;
-        let over = (!a.ui.keys && a.ui.mouse_in && b.has(a.ui.mouse.0, a.ui.mouse.1))
-            .then_some(a.ui.mouse)
+        let over = (!a.ui.keys && a.ui.mouse_in && b.has(a.ui.mouse().0, a.ui.mouse().1))
+            .then_some(a.ui.mouse())
             .map(|m| (((m.0 - plot.x) / step).floor().max(0.0) as usize).min(n - 1));
         let end = p.on.last().copied().unwrap_or(0.0);
         let head = match over {

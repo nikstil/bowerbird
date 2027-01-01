@@ -19,7 +19,10 @@ pub struct Windows {
     door: Option<mpsc::Receiver<(isize, Px)>>,
     /// When the list is read again, because a window was asked to close.
     again: f64,
+    /// Choosing two to put side by side: none yet, or the left one.
+    pairing: Option<Option<isize>>,
 }
+const PAIR: u32 = u32::MAX;
 fn key_of(o: &Open) -> u64 {
     id(("window", o.window))
 }
@@ -51,6 +54,16 @@ impl Windows {
             }
         });
     }
+    fn pair(&mut self, a: &mut App) {
+        if self.list.len() < 2 {
+            return a.toasts.problem("It takes two open windows to put side by side.");
+        }
+        self.pairing = if self.pairing.is_some() { None } else { Some(None) };
+        a.sound(Sound::Select);
+        if self.pairing.is_some() {
+            a.ui.want = self.list.first().map(key_of);
+        }
+    }
     fn close_one(&mut self, a: &mut App) {
         let Some(o) = self.list.iter().find(|o| key_of(o) == a.ui.focus) else { return a.sound(Sound::End) };
         a.os.close_window(o.window);
@@ -68,6 +81,8 @@ impl View for Windows {
     fn hints(&self, _a: &App) -> Vec<(Cap, &'static str)> {
         if self.list.is_empty() {
             vec![(Cap::Back, "Back")]
+        } else if let Some(left) = self.pairing {
+            vec![(Cap::Open, if left.is_none() { "This one on the left" } else { "This one on the right" }), (Cap::Back, "Back")]
         } else {
             vec![(Cap::Open, "Switch to it"), (Cap::Tick, "Close it"), (Cap::Back, "Back")]
         }
@@ -76,6 +91,14 @@ impl View for Windows {
         self.body.scroll.by(dy * 120.0);
     }
     fn key(&mut self, a: &mut App, p: Press) -> bool {
+        if p.plain() && p.key == Key::Char('s') {
+            self.pair(a);
+            return true;
+        }
+        if p.key == Key::Esc && self.pairing.take().is_some() {
+            a.sound(Sound::Close);
+            return true;
+        }
         if p.plain() && (p.key == Key::Char('x') || p.key == Key::Delete) {
             self.close_one(a);
             return true;
@@ -83,7 +106,31 @@ impl View for Windows {
         page_key(a, &mut self.body, p)
     }
     fn press(&mut self, a: &mut App, n: u32) {
+        if n == PAIR {
+            return self.pair(a);
+        }
         let Some(o) = self.list.get(n as usize) else { return };
+        match self.pairing {
+            Some(None) => {
+                self.pairing = Some(Some(o.window));
+                return a.sound(Sound::Select);
+            }
+            Some(Some(left)) => {
+                if left == o.window {
+                    self.pairing = Some(None);
+                    return a.sound(Sound::Close);
+                }
+                a.sound(Sound::Open);
+                let ok = a.os.side_by_side(left, o.window);
+                a.s.add("split");
+                a.close(true);
+                if !ok {
+                    a.toasts.problem("One of them wouldn't move. Programs running as administrator can't be moved.");
+                }
+                return;
+            }
+            None => {}
+        }
         a.sound(Sound::Open);
         a.os.switch_to(o.window);
         a.close(true);
@@ -109,7 +156,13 @@ impl View for Windows {
         }
         a.ui.fallback = self.list.first().map_or(id("page back"), key_of);
         let n = self.list.len();
-        let y = a.page_head("Open windows", &if n == 0 { String::new() } else { n.to_string() }, vec![]);
+        let buttons = if n < 2 {
+            vec![]
+        } else {
+            let label = if self.pairing.is_some() { "Cancel" } else { "Side by side" };
+            vec![(Some("columns-2"), label.to_string(), Act::Tell(PAIR))]
+        };
+        let y = a.page_head("Open windows", &if n == 0 { String::new() } else { n.to_string() }, buttons);
         if n == 0 {
             a.g.text("No other program has a window open.", edge, y + 8.0 * u, font(a.m(15.0, 20.0)), w - edge * 2.0, QUIET);
             a.draw_hints(&self.hints(a));
@@ -165,6 +218,14 @@ impl View for Windows {
             a.g.text(&o.title, x, fy + foot / 2.0 - ts * 1.34, font(ts).weight(600), room, white(1.0));
             let about = if o.small { format!("{}, on the taskbar", o.name) } else { o.name.clone() };
             a.g.text(&about, x, fy + foot / 2.0 + ts * 0.06, font(ts * 0.84), room, QUIET);
+            if self.pairing == Some(Some(o.window)) {
+                a.g.frame(b, 16.0 * u, 3.0 * u, accent(0.95));
+                let s = a.m(30.0, 44.0);
+                let mark = r(b.x + 18.0 * u, b.y + 18.0 * u, s * 2.2, s);
+                a.g.block(mark, s / 2.0, accent(0.95));
+                let t = font(s * 0.42).weight(700).centre();
+                a.g.text("Left", mark.x, mark.y + s * 0.2, t, mark.w, night(1.0));
+            }
             a.ring(key, b, 16.0 * u);
             a.g.restore();
         }

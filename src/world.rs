@@ -319,12 +319,10 @@ pub fn suggest(v: &Vault, kind: &str) -> String {
 /// Names that appear in your world's notes but have no note of their own yet, the most used first.
 pub fn missing_names(v: &Vault) -> Vec<(String, usize)> {
     let mut found: BTreeMap<String, (usize, usize)> = BTreeMap::new();
-    let has = |n: &str| {
-        v.notes.values().any(|x| {
-            x.name.eq_ignore_ascii_case(n)
-                || x.name.to_lowercase().trim_start_matches("the ") == n.to_lowercase().trim_start_matches("the ")
-        })
-    };
+    // Every note's name, ready to be asked about: going through them all for each word took seconds with thousands of notes.
+    let plain = |n: &str| n.to_lowercase().trim_start_matches("the ").to_string();
+    let names: std::collections::HashSet<String> = v.notes.values().map(|x| plain(&x.name)).collect();
+    let has = |n: &str| names.contains(&plain(n));
     pattern!(LINK, r"!?\[\[([^\]|#]+)[^\]]*\]\]");
     pattern!(NAME, r"[a-z,;] ((?:[A-Z][a-z]{2,})(?: (?:of the |of )?[A-Z][a-z]{2,})*)");
     let common = [
@@ -351,26 +349,34 @@ pub fn missing_names(v: &Vault) -> Vec<(String, usize)> {
         "Mr",
         "Mrs",
     ];
-    for p in v.notes_in("World").iter().chain(std::iter::once(&index_path("World"))) {
-        let Some(n) = v.note(p) else { continue };
-        let body: String = n.lines().skip(n.body).collect::<Vec<_>>().join("\n");
-        for m in LINK.captures_iter(&body) {
-            let t = last(m[1].trim()).to_string();
-            if !m[0].starts_with('!') && v.linked(&t, p).is_none() && !t.is_empty() && ext(&t).is_empty() {
-                let f = found.entry(t).or_default();
-                f.0 += 3;
-                f.1 += 1;
+    // Reading thousands of notes takes a moment, so it's shared between the processor's cores.
+    let mut paths = v.notes_in("World");
+    paths.push(index_path("World"));
+    let hits = crate::vault::in_parts(&paths, 200, |part| {
+        let mut out: Vec<(String, usize)> = vec![];
+        for p in part {
+            let Some(n) = v.note(p) else { continue };
+            let body: String = n.lines().skip(n.body).collect::<Vec<_>>().join("\n");
+            for m in LINK.captures_iter(&body) {
+                let t = last(m[1].trim()).to_string();
+                if !m[0].starts_with('!') && v.linked(&t, p).is_none() && !t.is_empty() && ext(&t).is_empty() {
+                    out.push((t, 3));
+                }
+            }
+            let text = LINK.replace_all(&body, " ");
+            for m in NAME.captures_iter(&text) {
+                let t = m[1].to_string();
+                if !common.contains(&t.split(' ').next().unwrap()) && !has(&t) {
+                    out.push((t, 1));
+                }
             }
         }
-        let text = LINK.replace_all(&body, " ");
-        for m in NAME.captures_iter(&text) {
-            let t = m[1].to_string();
-            if !common.contains(&t.split(' ').next().unwrap()) && !has(&t) {
-                let f = found.entry(t).or_default();
-                f.0 += 1;
-                f.1 += 1;
-            }
-        }
+        out
+    });
+    for (name, worth) in hits {
+        let f = found.entry(name).or_default();
+        f.0 += worth;
+        f.1 += 1;
     }
     let mut l: Vec<_> = found.into_iter().filter(|(n, c)| c.0 > 1 && !has(n)).collect();
     l.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
@@ -521,6 +527,64 @@ pub fn rank_colour(rank: &str) -> Colour {
 }
 
 impl App {
+    /// One thing in the bower for each thing finished.
+    pub fn bower_counts(&mut self) -> crate::bower::Counts {
+        self.count_trophies();
+        let s = &self.trophies.stats;
+        let earned = TROPHIES.iter().filter(|t| (t.4)(s) >= t.5).count();
+        let made = ["mockup kept", "stress kept", "critique kept", "queue done", "boards", "sketched", "made portfolio", "picture card"]
+            .iter()
+            .map(|k| s.n(k))
+            .sum();
+        [s.done, s.focus + s.n("over"), s.n("cards").div_ceil(10), s.quick + s.lectures + s.answers, made, earned, s.world / 5]
+    }
+    /// What one kind of thing in the bower was for, the newest first: a line and, where there is one, the note.
+    pub fn bower_story(&mut self, kind: usize) -> Vec<(String, Option<String>)> {
+        self.count_trophies();
+        let name = |p: &str| (crate::vault::stem(p).to_string(), Some(p.to_string()));
+        let count = |k: &str, one: &str| (self.s.count(k) > 0).then(|| (format!("{}: {one}", self.s.count(k)), None));
+        let mut out: Vec<(String, Option<String>)> = match kind {
+            0 => {
+                let mut l = vec![];
+                for p in self.v.todo_notes() {
+                    let Some(n) = self.v.note(&p) else { continue };
+                    for t in n.tasks.iter().rev().filter(|t| t.mark == 'x' || t.mark == 'X') {
+                        l.push((t.text.clone(), Some(p.clone())));
+                    }
+                }
+                l
+            }
+            1 => [count("focus", "focus timers finished"), count("over", "times you went past the timer")].into_iter().flatten().collect(),
+            2 => count("cards", "cards answered").into_iter().collect(),
+            3 => self.recents().iter().take(12).map(|(p, _)| name(p)).collect(),
+            4 => [
+                count("mockup kept", "mockups kept"),
+                count("stress kept", "logo tests kept"),
+                count("critique kept", "critiques kept"),
+                count("queue done", "renders done from the queue"),
+                count("boards", "boards made"),
+                count("sketched", "sketches"),
+                count("made portfolio", "portfolios made"),
+                count("picture card", "picture cards"),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
+            5 => {
+                let won = self.s.trophies.clone().unwrap_or_default();
+                let mut l: Vec<(String, String)> =
+                    TROPHIES.iter().filter_map(|t| won.get(t.0).map(|day| (day.clone(), format!("{}  ·  {day}", t.2)))).collect();
+                l.sort_by(|a, b| b.0.cmp(&a.0));
+                l.into_iter().map(|x| (x.1, None)).collect()
+            }
+            _ => {
+                let l = if self.v.has_folder("World") { self.v.notes_in("World") } else { vec![] };
+                l.iter().map(|p| name(p)).collect()
+            }
+        };
+        out.truncate(12);
+        out
+    }
     pub fn count_trophies(&mut self) {
         let world = if self.v.has_folder("World") { self.v.notes_in("World") } else { vec![] };
         let mut s = Stats { world: world.len(), ..Default::default() };

@@ -84,7 +84,74 @@ const BIG: [New; 12] = [
     }),
     new("voice note", "Voice notes", "Hold F9 and talk. It lands in your Inbox.", "mic", ("ribbons", 5), "F9", |a| a.voice()),
 ];
-const MORE: [New; 48] = [
+const MORE: [New; 131] = [
+    new("explained", "Explain it back", "Say a topic in your own words, then see what you left out.", "pencil", ("", 0), "", |a| {
+        a.open_tool("explain")
+    }),
+    new("sprint", "Answer sprint", "Five minutes to outline an essay answer.", "timer", ("", 0), "", |a| a.open_tool("sprint")),
+    new("mixups", "Mix-ups", "The cards you keep confusing, side by side.", "layers", ("", 0), "", |a| a.open_tool("mixups")),
+    new("duel", "Movement duel", "Two design movements side by side, then a quiz.", "columns-2", ("", 0), "", |a| a.open_tool("duel")),
+    new("today", "Today's note", "A page for the day: plan, notes, one good thing.", "calendar", ("", 0), "Ctrl+D", |a| a.open_today()),
+    new("reader", "PDF reader", "Lecture slides inside the app, opening where you stopped.", "book-open", ("", 0), "", |a| {
+        a.open_tool("reader")
+    }),
+    new("mockup", "Mockup maker", "Your design on a poster, a tote, a phone or a book.", "image", ("", 0), "", |a| a.open_tool("mockup")),
+    new("stress", "Logo stress test", "Your logo tiny, one colour, reversed and on a busy photo.", "search", ("", 0), "", |a| {
+        a.open_tool("stress")
+    }),
+    new("critique", "Critique mode", "Pin comments on your work and check its contrast.", "pin", ("", 0), "", |a| a.open_tool("critique")),
+    new("present", "Crit presenter", "Your work full screen, with a three-minute clock.", "presentation", ("", 0), "", |a| {
+        a.open_tool("present")
+    }),
+    new("workshop", "Cause chains and canon", "What led to what in your world, and what's settled.", "route", ("", 0), "", |a| {
+        a.open_world(7)
+    }),
+    new("queue", "Render queue", "Blender files rendered one after another while you're away.", "play", ("", 0), "", |a| a.open_queue()),
+    new("coach", "Shortcut coach", "One Blender or Photoshop shortcut a day, and a quiz.", "keyboard", ("", 0), "", |a| a.open_coach()),
+    new("couch", "Couch mode", "Your controller runs the whole laptop.", "gamepad-2", ("", 0), "", |a| a.open_couch()),
+    new("where page", "Where was I", "Note where you got to in each game.", "flag", ("", 0), "", |a| a.open_whereami()),
+    new("bower", "The bower", "Your bird collects something for everything you finish.", "award", ("", 0), "", |a| a.open_bower()),
+    new("printcheck", "Print check", "Resolution, bleed and colours, before you pay for the print.", "images", ("", 0), "", |a| {
+        a.open_tool("printcheck")
+    }),
+    new("kerning", "Kerning game", "Space a word by eye and get a score.", "a-large-small", ("", 0), "", |a| a.open_tool("kerning")),
+    new("model", "Model viewer", "Turn your 3D models around, without opening Blender.", "layers", ("", 0), "", |a| a.open_tool("model")),
+    new(
+        "blender",
+        "Turntables and renders",
+        "A spinning film of a model, your materials as balls, and how long a render takes.",
+        "clapperboard",
+        ("", 0),
+        "",
+        |a| a.open_tool("turntable"),
+    ),
+    new(
+        "workshop",
+        "World workshop",
+        "Who knows what, trade, festivals, clothes, buildings and chance meetings.",
+        "users",
+        ("", 0),
+        "",
+        |a| a.open_tool("knows"),
+    ),
+    new(
+        "tabs",
+        "Pages in the Browser",
+        "Up to six at once, and keep selected words with Ctrl + Shift + K.",
+        "globe",
+        ("", 0),
+        "Ctrl T",
+        |a| a.open_browser(),
+    ),
+    new("phone", "Send to phone", "A code your phone scans to get a file or a link.", "smartphone", ("", 0), "", |a| a.choose_for_phone()),
+    new("split", "Side by side", "Two programs, each on half the screen.", "columns-2", ("", 0), "", |a| a.open_windows()),
+    new("translated", "Translate a snip", "Cut out foreign text and read it in English.", "languages", ("", 0), "Ctrl+Shift+S", |a| {
+        a.snip()
+    }),
+    new("commands", "Voice commands", "Say what to open: Blender, Games, pause music.", "mic", ("", 0), "F8", |a| a.voice_command()),
+    new("pack", "Share your look", "Your look and sounds in one file, and a copy of the app for a USB drive.", "move", ("", 0), "", |a| {
+        a.open_settings_named("About")
+    }),
     new("slide", "Slide catcher", "Copy a lecture slide: its picture and words are kept and searchable.", "clipboard", ("", 0), "", |a| {
         a.catch_slide()
     }),
@@ -243,6 +310,128 @@ const MORE: [New; 48] = [
         a.switch_mini();
         a.renew_info();
     }),
+    new("psd", "Look inside a PSD", "Its layers and folders as pictures, without Photoshop.", "file-image", ("", 0), "", |a| {
+        a.open_tool("psd")
+    }),
+    new("values", "Flat values", "A picture in three to five greys, to block in a painting.", "contrast", ("", 0), "", |a| {
+        a.open_tool("values")
+    }),
+    new("lightball", "Light ball", "Set coloured lights on a head or ball.", "sun", ("", 0), "", |a| a.open_tool("lightball")),
+    new("skin", "Skin mixer", "Light, middle and shadow tones for skin under any light.", "palette", ("", 0), "", |a| a.open_tool("skin")),
+    new("brushes", "Brush shelf", "Every brush file with a real stroke.", "brush", ("", 0), "", |a| a.open_tool("brushes")),
+    new("separations", "Shirt separations", "A design split into ink colours for screen printing.", "layers", ("", 0), "", |a| {
+        a.open_tool("separations")
+    }),
+    new("riso", "Riso and halftone", "Print effects with real dots, one layer per ink.", "grid-3x3", ("", 0), "", |a| a.open_tool("riso")),
+    new("trace", "Trace to vector", "A black and white drawing as a clean SVG.", "spline", ("", 0), "", |a| a.open_tool("trace")),
+    new("pose", "Pose doll", "A figure to bend and light while you paint.", "user-round", ("", 0), "", |a| a.open_tool("pose")),
+    new("rules", "Rules", "When a game starts, Lossless Scaling opens. When it closes, it goes.", "zap", ("", 0), "", |a| {
+        a.open_tool("rules")
+    }),
+    new("fit", "Make it fit", "Shrinks a file under the size you say.", "gauge", ("", 0), "", |a| a.open_tool("fit")),
+    new("convert", "Convert", "HEIC, WebP, MOV or Word into JPG, PNG, MP4 or notes.", "repeat", ("", 0), "", |a| a.open_tool("convert")),
+    new("rename", "Rename many", "A whole folder at once, with a preview and undo.", "pencil", ("", 0), "", |a| a.open_tool("rename")),
+    new("ontop", "Keep on top", "Any window above the others, with one key if you like.", "pin", ("", 0), "", |a| a.open_tool("ontop")),
+    new("ladder", "Tier ladder", "Your characters and peoples on your tiers, so gaps show.", "arrow-up-down", ("", 0), "", |a| {
+        a.open_tool("ladder")
+    }),
+    new("spell", "Spell lab", "Tier, shape and target, by your world's own rules.", "zap", ("", 0), "", |a| a.open_tool("spell")),
+    new("lineages", "Lineage table", "Your peoples side by side.", "users", ("", 0), "", |a| a.open_tool("lineages")),
+    new("factions", "Faction web", "Who's allied, at war or spying.", "network", ("", 0), "", |a| a.open_tool("factions")),
+    new("thread", "Pull one thread", "Take away an event and see what loses its cause.", "git-fork", ("", 0), "", |a| {
+        a.open_tool("thread")
+    }),
+    new("forms", "Form maker", "Your words as a stamped form, memo or notice.", "file-text", ("", 0), "", |a| a.open_tool("forms")),
+    new("posters", "Propaganda posters", "A slogan as a poster, with graffiti on top.", "image", ("", 0), "", |a| a.open_tool("posters")),
+    new("citycut", "City in section", "Your city cut open, each district a door to its note.", "layers", ("", 0), "", |a| {
+        a.open_tool("citycut")
+    }),
+    new("flyover", "Fly over your map", "Your map as a 3D landscape, or a .blend file.", "map", ("", 0), "", |a| a.open_tool("flyover")),
+    new("combos", "Combo notebook", "Combos drawn as directions and buttons.", "swords", ("", 0), "", |a| a.open_tool("combos")),
+    new("trainer", "Input trainer", "Your presses live against a combo, with timing.", "gamepad-2", ("", 0), "", |a| {
+        a.open_tool("trainer")
+    }),
+    new("mods", "Mod snapshot", "Your mod lists before and after, for when a game breaks.", "layers", ("", 0), "", |a| a.open_tool("mods")),
+    new("measure", "Measure from a photo", "Mark one thing you know in a photo and measure the rest.", "ruler", ("", 0), "", |a| {
+        a.open_tool("measure")
+    }),
+    new("camera", "Photo to camera", "Draw along walls for a matching Blender camera.", "camera", ("", 0), "", |a| a.open_tool("camera")),
+    new("realsize", "Real-size check", "Finds the four-metre chair before you light the scene.", "box", ("", 0), "", |a| {
+        a.open_tool("realsize")
+    }),
+    new("samples", "Fewest samples", "The lowest clean render setting, side by side.", "gauge", ("", 0), "", |a| a.open_tool("samples")),
+    new("slow", "What makes it slow", "The heaviest objects and textures of a .blend.", "zap", ("", 0), "", |a| a.open_tool("slow")),
+    new("skies", "Skies on a shelf", "Your HDRI skies as shiny balls.", "sun", ("", 0), "", |a| a.open_tool("skies")),
+    new("projboard", "Project board", "To-dos in three columns you drag between.", "layers", ("", 0), "", |a| a.open_tool("projboard")),
+    new("internships", "Internships", "Where you applied and what's next.", "landmark", ("", 0), "", |a| a.open_tool("internships")),
+    new(
+        "grouped",
+        "Tools in groups",
+        "Study, Make, World, Play and Laptop, and Tidy up to hide what you never open.",
+        "layout-grid",
+        ("", 0),
+        "",
+        |a| a.show_tab("Tools"),
+    ),
+    new("tutorial", "Tutorial mode", "The video pauses while you work in another program.", "circle-play", ("", 0), "", |a| {
+        a.open_gallery("films", None)
+    }),
+    new("repeat", "Repeat a bit", "Loop and slow down a few seconds of any video.", "repeat", ("", 0), "", |a| {
+        a.open_gallery("films", None)
+    }),
+    new("videonotes", "Video notes", "Each line remembers its second, and a press jumps back.", "file-text", ("", 0), "", |a| {
+        a.open_gallery("films", None)
+    }),
+    new("ringmenu", "Ring menu", "Hold L2 and aim the right stick, or press Ctrl + Q.", "circle-dot", ("", 0), "Ctrl Q", |a| {
+        a.open_ring(false)
+    }),
+    new("hourly", "Home by the hour", "School in the morning, Games in the evening.", "clock", ("", 0), "", |a| {
+        a.open_settings_named("Sections")
+    }),
+    new("homes", "Home from other consoles", "Blades, a grid or a single row instead of the cross.", "layout-grid", ("", 0), "", |a| {
+        a.open_settings_named("Look")
+    }),
+    new("cityrain", "City in the rain", "A skyline behind the menu, with a citadel drifting over.", "sparkles", ("", 0), "", |a| {
+        a.open_looks()
+    }),
+    new("perched", "A bird on Home", "It walks your tiles, sleeps at night and looks up when you're back.", "bird", ("", 0), "", |a| {
+        a.show_tab("Home")
+    }),
+    new("stories", "Every piece has a story", "Press a coin in the bower to see what it was for.", "bird", ("", 0), "", |a| a.open_bower()),
+    new(
+        "cleanpaste",
+        "Clean paste",
+        "Text from Word, a website or an AI without its mess.",
+        "wand-sparkles",
+        ("", 0),
+        "Ctrl Shift V",
+        |a| a.open_note("Inbox.md", None),
+    ),
+    new("linknames", "Links with names", "A pasted address turns into the page's title.", "globe", ("", 0), "", |a| {
+        a.open_note("Inbox.md", None)
+    }),
+    new("sums", "Design sums", "Print sizes, type scales, bleed, ratios and more.", "calculator", ("", 0), "", |a| a.open_tool("sums")),
+    new("sheets", "Paper and patterns", "Grids, guides, storyboard sheets, gradients and noise.", "layout-grid", ("", 0), "", |a| {
+        a.open_tool("sheets")
+    }),
+    new("picturelab", "Picture lab", "Notan and colour maps, crops, resize and watermark.", "image", ("", 0), "", |a| {
+        a.open_tool("picturelab")
+    }),
+    new("reports", "Vault reports", "Loose ends, conflicts, glossary and quest hooks.", "file-text", ("", 0), "", |a| {
+        a.open_tool("reports")
+    }),
+    new("disk", "Files and drives", "Big files, sorting downloads, zip and checksums.", "hard-drive", ("", 0), "", |a| a.open_tool("disk")),
+    new("gametools", "Games and controller", "Test buttons and drift, back up saves, time a run.", "gamepad-2", ("", 0), "", |a| {
+        a.open_tool("gametools")
+    }),
+    new("joys", "Drills and small joys", "Value and colour drills, dice, prompts, a wheel.", "dices", ("", 0), "", |a| a.open_tool("joys")),
+    new("textjobs", "Change the text", "In a note, right-click: sort, number, tables and more.", "type", ("", 0), "", |a| {
+        a.show_tab("Home")
+    }),
+    new("exports", "Export from a video", "A frame, a GIF, a trim or the sound alone.", "download", ("", 0), "", |a| {
+        a.open_gallery("films", None)
+    }),
+    new("numberkeys", "Number keys", "On Home, 1 to 9 open those tiles.", "hash", ("", 0), "", |a| a.show_tab("Home")),
 ];
 
 /// Everything in the list: its name, what it does, its icon, and how to get there.

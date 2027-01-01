@@ -305,7 +305,7 @@ impl View for Calendar {
         if let Some(p) = &self.pull
             && p.on
         {
-            let (mx, my) = a.ui.mouse;
+            let (mx, my) = a.ui.mouse();
             let t = font(a.m(12.5, 16.0)).weight(600);
             let k = a.g.words(&p.todo.label, t, 260.0 * u);
             let b = r(mx + 12.0 * u, my + 8.0 * u, k.w + 30.0 * u, k.h + 18.0 * u);
@@ -437,7 +437,7 @@ impl View for Calendar {
         false
     }
     fn wheel(&mut self, a: &mut App, _dx: f32, dy: f32) {
-        let (x, y) = a.ui.mouse;
+        let (x, y) = a.ui.mouse();
         if self.two && self.cells.iter().any(|c| c.1.has(x, y)) {
             self.rolled += dy;
             if self.rolled.abs() >= 1.0 {
@@ -451,6 +451,9 @@ impl View for Calendar {
         } else {
             self.body.scroll.by(dy * 120.0 * a.u);
         }
+    }
+    fn mouse_passes(&self) -> bool {
+        false
     }
     fn mouse(&mut self, a: &mut App, m: Mouse) -> bool {
         match m {
@@ -522,7 +525,7 @@ impl Calendar {
         let (hot, lit) = (a.ui.hot(key), a.ui.lit(key));
         let k = a.ui.ease(
             key ^ 3,
-            if over && b.has(a.ui.mouse.0, a.ui.mouse.1) {
+            if over && b.has(a.ui.mouse().0, a.ui.mouse().1) {
                 1.6
             } else if hot || lit || on {
                 1.0

@@ -369,18 +369,19 @@ impl App {
         let mut o = Options::new(&format!("Use {name}{style} for"), at);
         let now = self.s.style.fonts();
         let cuts = self.s.style.cuts;
-        let all = now.iter().all(|f| f == name) && cuts == [cut; 3];
+        let face = |c: Cut| (c.weight, c.italic);
+        let all = now.iter().all(|f| f == name) && cuts.iter().all(|c| face(*c) == face(cut));
         let n = name.to_string();
         o.add(if all { "check" } else { "a-large-small" }, "All text", move |a| a.take_font(None, &n, cut));
         for (i, (what, icon)) in crate::looks::TEXTS.into_iter().enumerate() {
             let n = name.to_string();
-            o.add(if now[i] == name && cuts[i] == cut { "check" } else { icon }, what, move |a| a.take_font(Some(i), &n, cut));
+            o.add(if now[i] == name && face(cuts[i]) == face(cut) { "check" } else { icon }, what, move |a| a.take_font(Some(i), &n, cut));
         }
         self.open(o);
     }
     fn take_font(&mut self, which: Option<usize>, name: &str, cut: Cut) {
         let was = self.s.style.clone();
-        let has = |i: usize| was.fonts()[i] == name && was.cuts[i] == cut;
+        let has = |i: usize| was.fonts()[i] == name && (was.cuts[i].weight, was.cuts[i].italic) == (cut.weight, cut.italic);
         let own = which.map_or_else(|| (0..3).all(has), has);
         self.s.style.set_font(which, if own { "" } else { name });
         self.s.style.set_cut(which, if own { Cut::default() } else { cut });
@@ -828,6 +829,9 @@ impl View for FontList {
             self.typed(a);
         }
     }
+    fn mouse_passes(&self) -> bool {
+        false
+    }
     fn mouse(&mut self, a: &mut App, m: Mouse) -> bool {
         let size = a.m(14.0, 20.0);
         let hit = |s: &FontList, x: f32, y: f32| s.boxes.iter().position(|b| b.grow(12.0 * a.u).has(x, y));
@@ -880,7 +884,9 @@ impl FontPage {
     fn picked(&self, a: &App, name: &str) -> Cut {
         let family = a.fonts.list.as_ref().and_then(|l| l.iter().find(|f| f.name == name));
         match family.zip(self.face) {
-            Some((f, i)) if i != f.plain() => f.faces.get(i).map_or(Cut::default(), |v| Cut { weight: v.weight, italic: v.italic }),
+            Some((f, i)) if i != f.plain() => {
+                f.faces.get(i).map_or(Cut::default(), |v| Cut { weight: v.weight, italic: v.italic, ..Default::default() })
+            }
             _ => Cut::default(),
         }
     }

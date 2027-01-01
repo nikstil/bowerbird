@@ -137,7 +137,7 @@ impl App {
     pub fn showing(&self) -> &str {
         if self.home.tab == HOME { self.cat() } else { &self.home.tab }
     }
-    fn cat_icon(&self, c: &str) -> &'static str {
+    pub fn cat_icon(&self, c: &str) -> &'static str {
         match c {
             TODAY => sky(hour(self.now)).0,
             "Games" => "gamepad-2",
@@ -194,6 +194,21 @@ impl App {
         let (i, n) = (self.home.at, self.home.items.len());
         self.home.cross.sync(i, n);
     }
+    /// Home on the category that suits the time of day, if that's switched on.
+    pub fn home_by_hour(&mut self) {
+        if !self.s.by_hour {
+            return;
+        }
+        let cat = match self.now.rem_euclid(crate::base::DAY) / 3600 {
+            5..=11 => "School",
+            12..=17 => "Projects",
+            18..=22 => "Games",
+            _ => crate::player::MUSIC,
+        };
+        if let Some(i) = self.home.cross.cats.iter().position(|c| c == cat) {
+            self.to_cat(i);
+        }
+    }
     /// Home shows the section you came from.
     pub fn enter_cross(&mut self, from: &str) {
         let c = &mut self.home.cross;
@@ -208,7 +223,7 @@ impl App {
         c.roll.stand(0.0);
         c.old = None;
         c.opened = self.t;
-        c.seen = self.ui.mouse;
+        c.seen = self.ui.mouse();
     }
     /// Opens a category, at the top of its list.
     pub fn to_cat(&mut self, i: usize) {
@@ -246,7 +261,7 @@ impl App {
         }
     }
     fn open_cat(&mut self, i: usize) {
-        let (t, mouse) = (self.t, self.ui.mouse);
+        let (t, mouse) = (self.t, self.ui.mouse());
         let was = self.home.items.clone();
         let c = &mut self.home.cross;
         if i == c.at || i >= c.cats.len() {
@@ -288,11 +303,7 @@ impl App {
         if i != self.home.cross.at {
             return self.to_cat(i);
         }
-        match self.cat().to_string().as_str() {
-            SETTINGS => self.open_settings(),
-            CLOSE => self.ask_to_close(),
-            c => self.show_tab(c),
-        }
+        self.open_category();
     }
     fn press_option(&mut self, i: usize) {
         let Some(it) = self.home.items.get(i).cloned() else { return };
@@ -304,6 +315,9 @@ impl App {
 
     /// None: it's no key for this.
     pub fn key_cross(&mut self, p: Press) -> Option<bool> {
+        if self.s.home_style > 0 {
+            return self.key_homes(p);
+        }
         let tile = self.selected().map(|i| tile_id(&i.id))?;
         if self.ui.focus != tile {
             if p.key == Key::Down && p.plain() {
@@ -358,12 +372,19 @@ impl App {
         }
     }
     pub fn wheel_cross(&mut self, dx: f32, dy: f32) {
+        if self.s.home_style > 0 {
+            let d = if dx.abs() > dy.abs() { dx } else { dy };
+            if d.abs() >= 0.5 {
+                let _ = self.key_homes(Press::of(if d > 0.0 { Key::Right } else { Key::Left }));
+            }
+            return;
+        }
         if self.t - self.home.wheel_at < 0.07 {
             return;
         }
         self.home.wheel_at = self.t;
         let z = self.cross_sizes();
-        let row = (self.ui.mouse.1 - z.cy).abs() < z.half + 6.0 * self.u && !self.ui.keys;
+        let row = (self.ui.mouse().1 - z.cy).abs() < z.half + 6.0 * self.u && !self.ui.keys;
         let side = dx.abs() > dy.abs();
         if side || row {
             let to = self.home.cross.at as i32 + if side { dx } else { dy }.signum() as i32;
@@ -386,6 +407,9 @@ impl App {
         c.held.unwrap_or(c.x + c.at as f32 * self.cross_sizes().gap)
     }
     pub fn pull_cross(&mut self, d: f32, side: bool) {
+        if self.s.home_style > 0 {
+            return;
+        }
         let n = self.home.items.len() as i32;
         if side {
             return self.turn_cats(d);
@@ -450,6 +474,9 @@ impl App {
     }
 
     pub fn draw_cross(&mut self, sheet: bool) {
+        if self.s.home_style > 0 {
+            return self.draw_homes();
+        }
         self.draw_top();
         let z = self.cross_sizes();
         let (u, w, h) = (self.u, self.g.w, self.g.h);
@@ -560,12 +587,16 @@ impl App {
             self.ui.put(&self.g, tile_id(&items[self.home.at.min(items.len() - 1)].id), self.cross_place(), Act::None).first = true;
         }
         // The categories.
+        let (gap, half, cy) = (z.gap, z.half, z.cy);
         let old = self.ui.row;
         self.ui.row = 2;
         let mut over = None;
         let mut on_row = false;
-        let (m, seen) = (self.ui.mouse, self.home.cross.seen);
+        let (m, seen) = (self.ui.mouse_once(), self.home.cross.seen);
         let far = (m.0 - seen.0).abs().max((m.1 - seen.1).abs()) > 5.0 * self.dpi;
+        if !far {
+            self.ui.mouse(); // it may get that far with the next move
+        }
         // What only comes past under the pointer doesn't light up.
         let passing = pull_side || self.home.cross.turned && !far;
         for (i, name) in cats.iter().enumerate() {
@@ -605,6 +636,7 @@ impl App {
             }
             self.g.restore();
         }
+        self.draw_perch(at, |i| x0 + (i as f32 + 0.5) * gap, cy + half);
         self.ui.row = old;
         if !keys && self.views.is_empty() && !self.pulled_now().0 && !self.pulled_now().1 {
             let c = &mut self.home.cross;
@@ -634,7 +666,7 @@ impl App {
             }
         } else {
             self.home.cross.over = None;
-            self.home.cross.seen = self.ui.mouse;
+            self.home.cross.seen = self.ui.mouse_once();
         }
         if self.views.is_empty() {
             let hints = self.home_hints();

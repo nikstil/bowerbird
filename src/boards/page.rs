@@ -294,7 +294,7 @@ impl BoardPage {
         if a.ui.keys || !a.ui.mouse_in || self.typing.is_some() || !matches!(self.doing, Doing::Nothing | Doing::Line { .. }) {
             return None;
         }
-        let (x, y) = a.ui.mouse;
+        let (x, y) = a.ui.mouse();
         let close = |i: usize| lens.on(self.board.nodes[i].at).grow(30.0 * a.u).has(x, y);
         if let Some(i) = self.one().filter(|i| close(*i)) {
             return Some(i);
@@ -640,7 +640,7 @@ impl BoardPage {
         }
         self.stop_typing(a);
         let lens = self.lens(a);
-        let (x, y) = lens.back(a.ui.mouse.0, a.ui.mouse.1);
+        let (x, y) = lens.back(a.ui.mouse().0, a.ui.mouse().1);
         if let Some(i) = self.node_under(x, y, lens.s) {
             let id_ = self.board.nodes[i].id.clone();
             if !self.on.contains(&id_) {
@@ -774,7 +774,7 @@ impl BoardPage {
         }
         // The line you're pulling.
         if let Doing::Line { from, side } = self.doing {
-            let (mx, my) = a.ui.mouse;
+            let (mx, my) = a.ui.mouse();
             let (bx, by) = lens.back(mx, my);
             let over = self.node_under(bx, by, lens.s).filter(|i| *i != from);
             let start = side.of(lens.on(at[from]));
@@ -797,7 +797,7 @@ impl BoardPage {
         }
         if let Doing::Around { from } = self.doing {
             let (x, y) = (lens.x + from.0 * lens.s, lens.y + from.1 * lens.s);
-            let (mx, my) = a.ui.mouse;
+            let (mx, my) = a.ui.mouse();
             let b = r(x.min(mx), y.min(my), (x - mx).abs(), (y - my).abs());
             a.g.block(b, 6.0 * u, accent(0.12));
             a.g.frame(b, 6.0 * u, 1.5 * p, accent(0.8));
@@ -805,7 +805,7 @@ impl BoardPage {
         if a.ui.keys || self.typing.is_some() {
             return;
         }
-        let mouse = a.ui.mouse;
+        let mouse = a.ui.mouse();
         if let Some(i) = self.one().filter(|_| matches!(self.doing, Doing::Nothing | Doing::Size { .. })) {
             for (x, y) in Self::corners_of(lens.on(at[i]).grow(3.5 * u)) {
                 let near = (x - mouse.0).hypot(y - mouse.1) < 13.0 * u;
@@ -1319,8 +1319,11 @@ impl View for BoardPage {
             a.ui.moving = true;
             return;
         }
-        let at = a.ui.mouse;
+        let at = a.ui.mouse();
         self.zoom_by(a, -dy.within(-3.0, 3.0) * 0.2, Some(at));
+    }
+    fn mouse_passes(&self) -> bool {
+        false
     }
     fn mouse(&mut self, a: &mut App, m: Mouse) -> bool {
         let lens = self.lens(a);
@@ -1522,7 +1525,7 @@ impl View for BoardPage {
         }
     }
     fn dropped(&mut self, a: &mut App, paths: &[String]) -> bool {
-        let at = self.lens(a).back(a.ui.mouse.0, a.ui.mouse.1);
+        let at = self.lens(a).back(a.ui.mouse().0, a.ui.mouse().1);
         self.add_files(a, paths, Some(at));
         true
     }

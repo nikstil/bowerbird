@@ -1,6 +1,6 @@
 [package]
 name = "bowerbird"
-version = "3.0.0"
+version = "3.7.0"
 edition = "2024"
 description = "A main menu for notes, games, programs and websites, like a games console's home screen."
 license = "MIT"
@@ -52,5 +52,13 @@ strip = true
 
 [profile.measure]
 inherits = "release"
+debug = "line-tables-only"
+strip = false
+# Nearly as fast as the release, and built in a fraction of the time: for trying what makes it faster.
+[profile.quick]
+inherits = "release"
+lto = "off"
+codegen-units = 16
+incremental = true
 debug = "line-tables-only"
 strip = false

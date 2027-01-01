@@ -118,7 +118,7 @@ impl Sliders {
     }
     /// The wheel over one of them.
     pub fn wheel(&self, a: &App, dy: f32) -> Option<(u64, f32)> {
-        let (x, y) = a.ui.mouse;
+        let (x, y) = a.ui.mouse();
         let under = a.ui.under(x, y)?.id;
         let t = self.list.iter().find(|t| t.key == under)?;
         Some((t.key, (t.value - dy.signum() * t.step).within(0.0, 1.0)))
@@ -173,7 +173,7 @@ impl Rail {
     }
     /// The wheel moves it when the mouse is over it and there's more to see.
     pub fn wheel(&mut self, a: &App, d: f32) -> bool {
-        let (x, y) = a.ui.mouse;
+        let (x, y) = a.ui.mouse();
         if self.scroll.max < 1.0 || !self.b.has(x, y) {
             return false;
         }
@@ -300,7 +300,7 @@ impl App {
             && self.ui.mouse_in
             && self.dragging.is_none()
             && self.ui.hot(key);
-        let (mx, my) = self.ui.mouse;
+        let (mx, my) = if on { self.ui.mouse() } else { (0.0, 0.0) };
         let to =
             if on { (((mx - b.cx()) / b.w * 2.0).within(-1.0, 1.0), ((my - b.cy()) / b.h * 2.0).within(-1.0, 1.0)) } else { (0.0, 0.0) };
         (self.ui.ease(key ^ 0x51, to.0, 0.22), self.ui.ease(key ^ 0x53, to.1, 0.22))

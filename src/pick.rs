@@ -117,7 +117,7 @@ impl View for Pick {
     fn draw(&mut self, a: &mut App) {
         let (w, h, k) = (a.g.w, a.g.h, a.dpi);
         if a.ui.mouse_in {
-            self.at = a.ui.mouse;
+            self.at = a.ui.mouse();
         }
         a.ui.put(&a.g, id("pick"), r(0.0, 0.0, w, h), Act::Tell(0)).first = true;
         a.ui.fallback = id("pick");

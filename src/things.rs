@@ -1021,6 +1021,7 @@ impl App {
         if t.sort.is_game() {
             self.s.add("games");
             self.check_trophies();
+            self.remind_where(&t.title);
         }
         self.leave(&t.id);
         if !self.making_room() {

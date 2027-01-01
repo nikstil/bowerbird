@@ -224,6 +224,9 @@ pub struct Info {
 
 #[derive(Default)]
 pub struct Home {
+    /// What a blade shows: its category, the names in it and when they were read.
+    pub peek: (String, Vec<String>, u64),
+    pub perch: crate::perch::Perch,
     pub tab: String,
     pub tabs: Vec<String>,
     pub items: Rc<Vec<Item>>,
@@ -497,7 +500,7 @@ impl App {
         } else if tab == MEDIA {
             items = self.media_items();
         } else if tab == TOOLS {
-            items = self.tool_items();
+            items = self.grouped(self.tool_items());
         } else if tab == MUSIC {
             items = self.music_items();
         } else if tab == "Games" || tab == "Apps" {
@@ -1157,6 +1160,7 @@ impl App {
         self.home.instant = true;
         self.select(0, true);
         self.home.entered = -10.0;
+        self.home_by_hour();
         if self.s.pinned.iter().any(|p| p.starts_with("album:")) {
             self.look_at_media();
         }
@@ -1400,7 +1404,7 @@ impl App {
             return self.wheel_cross(dx, dy);
         }
         let u = self.u;
-        let y = self.ui.mouse.1;
+        let y = self.ui.mouse().1;
         let tiles = (self.tiles_top() - 20.0 * u)..(self.tiles_top() + 190.0 * u);
         let d = if dx.abs() > dy.abs() { dx } else { dy };
         if dx.abs() > dy.abs() && !tiles.contains(&y) {
@@ -1701,7 +1705,8 @@ impl App {
         self.m(38.0, 42.0)
     }
     pub fn tiles_top(&self) -> f32 {
-        self.top_y() + self.m(34.0, 44.0) + 34.0 * self.u
+        let chips = if self.home.tab == TOOLS { self.m(30.0, 42.0) + 12.0 * self.u } else { 0.0 };
+        self.top_y() + self.m(34.0, 44.0) + 34.0 * self.u + chips
     }
     /// Sections, the round buttons and the clock.
     pub fn draw_top(&mut self) {
@@ -1852,6 +1857,9 @@ impl App {
         let top = self.top_y() + self.m(34.0, 44.0) + 24.0 * u;
         let base = h - 76.0 * u - layout.first;
         let up = (base - top).max(0.0) * deep;
+        if self.home.tab == TOOLS && self.home.deep == 0 {
+            self.draw_groups(self.top_y() + self.m(34.0, 44.0) + 22.0 * u);
+        }
         self.g.save();
         let show = self.ui.ease(id("tiles shown"), (self.home.deep == 0) as u8 as f32, 0.22);
         self.g.fade(show);
@@ -1968,7 +1976,7 @@ impl App {
         let entered = self.home.entered;
         let off = self.ui.off;
         self.ui.off |= !live;
-        self.ui.row = 2;
+        self.ui.row = 3;
         let mut x = edge;
         let mut last: Option<(usize, R, f32)> = None;
         let mut xs = HashMap::new();
@@ -2393,7 +2401,7 @@ impl App {
         }
         let k = fade(self, l.buttons, id(("fade buttons", &info.id)));
         let off = self.ui.off;
-        self.ui.row = 3;
+        self.ui.row = 4;
         self.g.save();
         self.g.fade(k);
         self.ui.off |= k < 0.5;
@@ -2416,7 +2424,7 @@ impl App {
         let come = self.ui.ease(id("cards come up"), (below == 0 || deep > 0) as u8 as f32, 0.3);
         for (n, row) in info.rows.iter().enumerate() {
             let (ty, cy, ch) = l.rows[n];
-            self.ui.row = 4 + n as u32;
+            self.ui.row = 5 + n as u32;
             let k = fade(self, ty, id(("fade row", &info.id, n)));
             let (ty, cy) = (top + ty - by, top + cy - by);
             if cy > self.g.h + 40.0 || cy + ch < 0.0 || come < 0.01 {

@@ -1,0 +1,19 @@
+# The menu: its sections, the search, a note.
+home
+wait 3
+shot shots/home.png
+tab World
+settle
+shot shots/world.png
+tab Projects
+settle
+key /
+text Mirefox
+wait 1
+key Enter
+settle
+expect view note
+shot shots/note.png
+key Esc
+settle
+expect view home

@@ -75,6 +75,8 @@ const WAKE: u32 = WM_APP + 1;
 const FILES: u32 = WM_APP + 2;
 const FOUND: u32 = WM_APP + 3;
 const PAD: u32 = WM_APP + 4;
+#[cfg(feature = "measure")]
+pub const SWEEP: u32 = WM_APP + 9;
 /// What the window remembers between two messages.
 struct Seen {
     line: RefCell<VecDeque<Got>>,
@@ -281,6 +283,13 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 }
                 WM_MOUSEMOVE => {
                     watch_mouse(h, s, false);
+                    let (x, y) = words(l);
+                    event(Event::Move(x as f32, y as f32));
+                    done
+                }
+                // The mouse of a test, which Windows knows nothing about.
+                #[cfg(feature = "measure")]
+                SWEEP => {
                     let (x, y) = words(l);
                     event(Event::Move(x as f32, y as f32));
                     done
@@ -856,10 +865,15 @@ impl Run {
             }
             let Some(g) = SEEN.with(|s| s.line.borrow_mut().pop_front()) else { break };
             // The mouse over a small window is no reason to draw the big one again.
-            if !matches!(g, Got::Pane(_, Event::Move(..) | Event::Leave)) {
+            let t = self.t();
+            let passes = match &g {
+                Got::Pane(_, Event::Move(..) | Event::Leave) => true,
+                Got::App(e) => self.a.only_passes(e),
+                _ => false,
+            };
+            if !passes {
                 self.due = 0.0;
             }
-            let t = self.t();
             self.a.t = self.a.t.max(t);
             match g {
                 Got::Web(s) => self.a.web_says(s),
@@ -892,6 +906,7 @@ impl Run {
                                 }
                                 self.padded = (p.key, t);
                                 self.a.pad = Some(k);
+                                self.a.l2 |= p.key == Key::PageUp;
                                 self.a.event(Event::Key(p));
                                 self.pressed = t + 0.1;
                                 tell(Got::Pad);
@@ -899,10 +914,16 @@ impl Run {
                             }
                             pad::Says::Up => self.a.event(Event::Up),
                             pad::Says::Power(n, charging) => self.a.pad_has(n, charging),
+                            pad::Says::Home => self.front(),
+                            pad::Says::Keyboard => {
+                                self.a.os.open("osk.exe", "");
+                            }
                             pad::Says::Roll(k, x, y) => {
                                 self.a.pad = Some(k);
                                 self.a.no_mouse = true;
-                                if self.a.holding.is_some_and(|h| !h.1) {
+                                if self.a.l2 || self.a.ring_open() {
+                                    self.a.ring_aim(x, y);
+                                } else if self.a.holding.is_some_and(|h| !h.1) {
                                     self.a.float_stretch(x, y);
                                 } else {
                                     self.a.event(Event::Wheel(x, y));
@@ -945,6 +966,13 @@ impl Run {
                     }
                 }
                 Got::Hot(2) => self.quick(),
+                Got::Hot(4) => unsafe {
+                    let w = GetForegroundWindow();
+                    let on = !self.a.os.is_on_top(w.0 as isize);
+                    if w != self.h && self.a.os.keep_on_top(w.0 as isize, on) {
+                        self.a.sound(if on { crate::sounds::Sound::Select } else { crate::sounds::Sound::Untick });
+                    }
+                },
                 Got::Hot(_) => {
                     if self.a.in_front && self.shown {
                         unsafe {
@@ -997,6 +1025,10 @@ impl Run {
             self.a.tend_backup();
         }
         self.a.tend_pick();
+        self.a.tend_blender();
+        self.a.tend_whereami();
+        self.a.tend_rules();
+        self.a.tend_share();
         self.a.tend_snip();
         self.a.tend_copies();
         self.a.tend_voice();
@@ -1051,6 +1083,7 @@ impl Run {
             self.due = 0.0;
             match ask {
                 "full" => self.full(!self.a.filled),
+                "back" => self.a.back(),
                 "small" => unsafe {
                     let _ = ShowWindow(self.h, SW_MINIMIZE);
                 },
@@ -1184,6 +1217,7 @@ impl Run {
         !a.s.hotkey.is_empty()
             || !a.s.quick_key.is_empty()
             || !a.s.snip_key.is_empty()
+            || !a.s.ontop_key.is_empty()
             || a.s.alarms.iter().any(|x| x.at - a.now < DAY / 2)
             || a.pane_open(Which::Mini)
             || a.pane_open(Which::Keep)
@@ -1456,6 +1490,9 @@ impl Run {
                 let _ = ShowWindow(self.h, if self.a.s.large && !self.a.filled { SW_SHOWMAXIMIZED } else { SW_SHOW });
                 self.shown = true;
                 self.a.sound(crate::sounds::Sound::Home);
+                if self.a.views.is_empty() && self.a.home.tab == crate::home::HOME {
+                    self.a.home_by_hour();
+                }
             }
             if IsIconic(self.h).as_bool() {
                 let _ = ShowWindow(self.h, SW_RESTORE);
@@ -1489,16 +1526,17 @@ impl Run {
         if t < self.due && self.a.g.sheet_good() {
             let moves = self.a.stage_moves(t);
             let t = if moves { self.moment() } else { t };
-            self.last.1 = moves;
-            if self.quiet {
-                let n = self.t();
-                if self.beat.0 > 0.0 {
-                    self.beat.1.push(((n - self.beat.0) * 1000.0) as f32);
-                }
-                self.beat.0 = if moves { n } else { 0.0 };
-            }
             let t0 = self.t();
             self.a.drift(t);
+            // It may leave out every second picture of a fast screen.
+            let moves = moves && self.a.drift_at <= t;
+            self.last.1 = moves;
+            if self.quiet {
+                if self.beat.0 > 0.0 {
+                    self.beat.1.push(((t0 - self.beat.0) * 1000.0) as f32);
+                }
+                self.beat.0 = if moves { t0 } else { 0.0 };
+            }
             self.can = false;
             let t1 = self.t();
             if let Err(e) = self.a.g.show() {
@@ -1538,6 +1576,14 @@ impl Run {
         if let Err(e) = self.a.g.show() {
             return self.lost(e);
         }
+        #[cfg(feature = "measure")]
+        crate::shot::shown();
+        #[cfg(feature = "measure")]
+        if std::env::var("BB_FLUSH").is_ok() {
+            let from = Instant::now();
+            let _ = self.a.g.flush();
+            crate::shot::READY.with_borrow_mut(|l| l.push(from.elapsed().as_secs_f32() * 1000.0));
+        }
         let n = self.t();
         self.note_late(t0, t1, n, next <= 0.0);
         self.a.pace.shown(n, next <= 0.0);
@@ -1555,9 +1601,9 @@ impl Run {
         let spots: Vec<R> = self.a.ui.spots.iter().filter(|s| s.r.y < strip && s.r.x > -50.0).map(|s| s.r).collect();
         let want = if self.a.no_mouse {
             None
-        } else if self.a.text_under && !spots.iter().any(|s| s.has(self.a.ui.mouse.0, self.a.ui.mouse.1)) {
+        } else if self.a.text_under && !spots.iter().any(|s| s.has(self.a.ui.mouse().0, self.a.ui.mouse().1)) {
             Some(IDC_IBEAM)
-        } else if self.a.ui.under(self.a.ui.mouse.0, self.a.ui.mouse.1).is_some_and(|s| s.act.some()) {
+        } else if self.a.ui.under(self.a.ui.mouse().0, self.a.ui.mouse().1).is_some_and(|s| s.act.some()) {
             Some(IDC_HAND)
         } else {
             Some(IDC_ARROW)
@@ -1616,6 +1662,7 @@ impl Run {
     }
     /// Saves everything, also where the window is.
     fn finish(&mut self) {
+        crate::queue::halt();
         self.finish_but(false);
     }
     /// The same, and floating pages may go on.
@@ -1648,7 +1695,7 @@ impl Run {
         }
     }
     fn hotkey(&mut self) {
-        for n in [1, 2, 3] {
+        for n in [1, 2, 3, 4] {
             self.key_from_anywhere(n);
         }
     }
@@ -1658,7 +1705,8 @@ impl Run {
             let k = match n {
                 1 => &self.a.s.hotkey,
                 2 => &self.a.s.quick_key,
-                _ => &self.a.s.snip_key,
+                3 => &self.a.s.snip_key,
+                _ => &self.a.s.ontop_key,
             }
             .clone();
             if k.is_empty() {
@@ -1672,6 +1720,7 @@ impl Run {
                     "Alt" => m |= MOD_ALT,
                     "Shift" => m |= MOD_SHIFT,
                     "Space" => vk = VK_SPACE.0 as u32,
+                    "Up" => vk = VK_UP.0 as u32,
                     x if x.len() == 1 => vk = x.as_bytes()[0] as u32,
                     x => vk = x.trim_start_matches('F').parse::<u32>().map_or(0, |n| 0x6f + n),
                 }
@@ -1680,7 +1729,8 @@ impl Run {
                 match n {
                     1 => self.a.s.hotkey.clear(),
                     2 => self.a.s.quick_key.clear(),
-                    _ => self.a.s.snip_key.clear(),
+                    3 => self.a.s.snip_key.clear(),
+                    _ => self.a.s.ontop_key.clear(),
                 }
                 self.a.s.dirty = true;
                 self.a.toasts.problem(format!("{} is used by another program. Choose a different one.", k.replace('+', " + ")));
@@ -1942,7 +1992,12 @@ pub fn run(o: Start) -> Result<()> {
         if vault.is_dir() {
             store.move_in(&vault);
         }
-        store.vault = vault.to_string_lossy().into();
+        // On a stick the notes lie beside the program, wherever the stick is plugged in.
+        if o.vault.is_empty() && vault.is_relative() {
+            vault = o.data.parent().map(|p| p.join(&vault)).unwrap_or(vault);
+        } else {
+            store.vault = vault.to_string_lossy().into();
+        }
         let notes = {
             let (v, s, h) = (vault.clone(), store.sections.clone(), o.data.join("history"));
             std::thread::spawn(move || Vault::load(&v, s, h))
@@ -2106,6 +2161,11 @@ pub fn run(o: Start) -> Result<()> {
         if a.s.last_day != today {
             a.s.last_day = today;
             a.s.add("days");
+        }
+        crate::couch::load(&a.data);
+        a.own_games();
+        if a.os.real {
+            crate::whereami::watch(a.wake.clone());
         }
         let (say, pads) = mpsc::channel();
         let pad = Pad::new(move |s| {
@@ -2342,9 +2402,9 @@ pub fn run(o: Start) -> Result<()> {
             if r.a.panes.iter().any(|p| p.window == 0) {
                 now = true;
             }
-            if slides {
+            if slides || waits.is_empty() && until < 0.016 {
                 // Without this clock Windows only wakes up every 16 ms.
-                let soon = -30_000i64;
+                let soon = if slides { -30_000i64 } else { -((until * 1e7) as i64).max(1) };
                 let _ = SetWaitableTimer(tick, &soon, 0, None, None, false);
                 waits.push(tick);
                 whose.push(Some(usize::MAX));

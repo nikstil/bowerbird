@@ -82,6 +82,10 @@ pub trait View {
     fn mouse(&mut self, _a: &mut App, _m: Mouse) -> bool {
         false
     }
+    /// Whether it looks the same when the mouse only moves on over the same thing. Say no if `mouse` does something with that.
+    fn mouse_passes(&self) -> bool {
+        true
+    }
     /// Whether it can be pulled along with the mouse: sideways, and up and down. Asked when the button goes down on something that has no
     /// use for the mouse itself.
     fn pulls(&self, _a: &App) -> (bool, bool) {
@@ -240,18 +244,18 @@ struct Stage {
 }
 
 /// After so many seconds without a key, the mouse or a controller the background comes to a stop. Then the app needs nothing at all.
-const REST: f64 = 90.0;
+const REST: f64 = 30.0;
 impl Stage {
     /// How far the slow drift has come at a moment.
     fn clock(&self, t: f64) -> f64 {
         self.clock + (t - self.clock_at).max(0.0) * self.speed as f64
     }
     /// It never stops or starts with a jerk.
-    fn tick(&mut self, t: f64, rests: bool) {
+    fn tick(&mut self, t: f64, rests: bool, away: bool) {
         let gone = (t - self.clock_at).within(0.0, 0.2) as f32;
         (self.clock, self.clock_at) = (self.clock(t), t);
         self.speed += (if rests { 0.0 } else { 1.0 } - self.speed) * (1.0 - (-gone / 1.6).exp());
-        if rests && self.speed < 0.02 {
+        if rests && (self.speed < 0.02 || away) {
             self.speed = 0.0;
         }
     }
@@ -277,6 +281,16 @@ pub enum Event {
 }
 
 pub struct App {
+    /// A game closed and you haven't been asked where you got to.
+    pub asking_where: bool,
+    /// Listening for a voice command.
+    pub listening: bool,
+    /// What there was to tell at the start has been told.
+    pub shared_told: bool,
+    /// The job Blender is doing for the app, if any.
+    pub renders: crate::blender::Shared,
+    /// Work being done away from the screen, such as an export or a batch of pictures.
+    pub jobs: Vec<std::sync::mpsc::Receiver<Done>>,
     /// What comes back when a page is closed that it had opened: that page's name, how to open it again, and the section it was in.
     pub comes_back: Option<(&'static str, fn(&mut App), String)>,
     back_now: Option<(fn(&mut App), String)>,
@@ -334,6 +348,9 @@ pub struct App {
     /// The keyboard on the screen.
     pub typing: crate::typing::Typing,
     pub no_mouse: bool,
+    /// L2 is down on the controller: the right stick then opens the ring menu.
+    pub l2: bool,
+    pub rules: crate::laptop::rules::Rules,
     pub busy_with: Vec<Box<dyn FnMut(&mut App) -> bool>>,
     /// The voice note that's being recorded.
     pub voice: Option<crate::voice::Voice>,
@@ -534,8 +551,11 @@ impl App {
             less: false,
             in_front: true,
             typing: Default::default(),
+            asking_where: true,
             data: data.into(),
             pad: None,
+            l2: false,
+            rules: Default::default(),
             no_mouse: true,
             busy_with: vec![],
             voice: None,
@@ -596,6 +616,10 @@ impl App {
             songs: crate::song::Songs::new(testing),
             song: (None, 0.0),
             wake,
+            renders: Default::default(),
+            jobs: vec![],
+            listening: false,
+            shared_told: false,
             sounds_were: "?".into(),
             progress: Default::default(),
             drift_at: f64::MAX,
@@ -946,7 +970,7 @@ impl App {
     }
 
     pub fn event(&mut self, e: Event) {
-        let still = matches!(e, Event::Files | Event::Up | Event::Leave) || matches!(e, Event::Move(x, y) if (x, y) == self.ui.mouse);
+        let still = matches!(e, Event::Files | Event::Up | Event::Leave) || matches!(e, Event::Move(x, y) if (x, y) == self.ui.mouse());
         if !still {
             self.used = self.t;
         }
@@ -990,7 +1014,11 @@ impl App {
                 }
                 self.key(p);
             }
-            Event::Up => self.audio.held = false,
+            Event::Up => {
+                self.audio.held = false;
+                self.l2 = false;
+                self.ring_release();
+            }
             Event::Mods(ctrl, shift) => {
                 self.ui.mods = (ctrl, shift);
                 return;
@@ -1012,10 +1040,10 @@ impl App {
                 }
             }
             Event::Move(x, y) => {
-                if (x, y) == self.ui.mouse && self.ui.mouse_in {
+                if (x, y) == self.ui.mouse() && self.ui.mouse_in {
                     return;
                 }
-                self.ui.mouse = (x, y);
+                self.ui.mouse_to((x, y));
                 self.ui.mouse_in = true;
                 self.no_mouse = false;
                 self.audio.way = (0.0, 0.0);
@@ -1033,10 +1061,10 @@ impl App {
                     self.drag_tile(x);
                 }
             }
-            Event::Down(x, y) if self.typing_click(x, y) => self.ui.mouse = (x, y),
+            Event::Down(x, y) if self.typing_click(x, y) => self.ui.mouse_to((x, y)),
             Event::Down(x, y) => {
                 self.ui.keys = false;
-                self.ui.mouse = (x, y);
+                self.ui.mouse_to((x, y));
                 self.ui.mouse_in = true;
                 self.no_mouse = false;
                 self.pad = None;
@@ -1080,7 +1108,7 @@ impl App {
                 }
             }
             Event::Release(x, y) => {
-                self.ui.mouse = (x, y);
+                self.ui.mouse_to((x, y));
                 let held = std::mem::take(&mut self.ui.held);
                 if WINDOW_BUTTONS.iter().any(|n| id(*n) == held) {
                     if let Some(s) = self.ui.under(x, y).cloned().filter(|s| s.id == held) {
@@ -1115,7 +1143,7 @@ impl App {
                 }
             }
             Event::Menu(x, y) => {
-                self.ui.mouse = (x, y);
+                self.ui.mouse_to((x, y));
                 self.ui.keys = false;
                 if let Some(s) = self.ui.under(x, y).cloned() {
                     if !s.mouse_only {
@@ -1141,7 +1169,7 @@ impl App {
                 self.ui.mouse_in = false;
             }
             Event::Drop(paths, x, y) => {
-                self.ui.mouse = (x, y);
+                self.ui.mouse_to((x, y));
                 if self.top_at().and_then(|i| self.with(i, |v, a| v.dropped(a, &paths))) != Some(true) {
                     self.dropped(paths, x, y);
                 }
@@ -1265,10 +1293,12 @@ impl App {
             Key::Esc => self.back(),
             Key::Tab => self.step(0, if p.shift { -1 } else { 1 }),
             Key::F(11) => self.full_screen(),
+            Key::F(8) if !p.again => self.voice_command(),
             Key::F(9) if !p.again => self.voice(),
             Key::Char('?') | Key::F(1) if !typing => self.open_keys(),
             Key::Char('j') if p.ctrl => self.open_switcher(),
             Key::Char('g') if p.ctrl => self.open_gemini(),
+            Key::Char('d') if p.ctrl && !p.shift => self.open_today(),
             Key::Char('p') if p.ctrl && p.shift => self.drop_floats(),
             Key::Char('p') if p.ctrl => self.pop_out(),
             Key::Char('s') if p.ctrl && p.shift => self.snip(),
@@ -1277,6 +1307,7 @@ impl App {
             Key::Char('t') if p.ctrl && p.shift => self.reopen(),
             Key::Char(' ') | Key::Space if p.ctrl => self.open_centre(),
             Key::Char('z') if p.ctrl && !typing => self.undo(),
+            Key::Char('q') if p.ctrl && !p.again => self.open_ring(false),
             Key::Char(c) if p.plain() && !typing && !p.again => match c {
                 '/' => self.open_search(),
                 'n' => self.quick_note(),
@@ -1311,6 +1342,7 @@ impl App {
                         self.sound(Sound::End);
                     }
                 }
+                '1'..='9' => self.number_tile((c as u8 - b'1') as usize),
                 'q' => self.next_tab(-1),
                 'e' => self.next_tab(1),
                 _ => {}
@@ -1366,6 +1398,7 @@ impl App {
         self.tend_tune();
         self.playing_come();
         self.tend_timer();
+        self.tend_jobs();
         self.tend_alarms();
         self.tend_guide();
         self.tend_news();
@@ -1640,7 +1673,7 @@ impl App {
         let sky = self.tend_sky(&now);
         self.stage.sky = sky;
         let rests = self.rests(t);
-        self.stage.tick(t, rests);
+        self.stage.tick(t, rests, !self.in_front);
         let sky = sky.moves().then(|| self.sky_step(&sky));
         // It drifts very slowly, and starts a little closer when it's new.
         let still = self.less || self.ui.calm || now.blur > 0.99 || now.banner > 0.5 && now.scroll > 0.9;
@@ -1678,12 +1711,22 @@ impl App {
         }
         let next = if t < fades { fades } else { comes };
         if t < next {
-            self.drift_at = 0.0;
             self.ui.wake_at(next + 0.001);
         }
-        if self.shines(t) {
-            self.drift_at = 0.0;
-        } // as soon as the screen is ready
+        if t < next || self.shines(t) {
+            let step = self.drift_step();
+            self.drift_at = if step > 0.0 { t + step } else { 0.0 }; // as soon as the screen is ready
+        }
+    }
+    /// How long a new background needs to move by half a point at its edges: nobody sees less than that.
+    fn comes_in(&self, t: f64) -> f64 {
+        let at = |t: f64| {
+            let enter = 0.06 * (1.0 - glide((t - self.stage.born[1]) as f32 / 1.5));
+            let slide = 0.022 * (1.0 - glide((t - self.stage.start) as f32 / 1.1));
+            (enter * 0.5 + slide) * self.g.w
+        };
+        let fast = (at(t) - at(t + 0.01)).abs() / 0.01;
+        (0.5 / fast.max(0.1)) as f64
     }
     fn moves(&mut self, part: &'static str) {
         if self.ui.moving && self.why.is_empty() {
@@ -1693,11 +1736,19 @@ impl App {
     /// How long one picture of the drifting background stays.
     /// Nobody has touched anything for a while, and no slow show runs that's meant to be watched.
     fn rests(&self, t: f64) -> bool {
-        t - self.used > REST && self.stage.way > 30.0 && self.top_view().is_none_or(|v| v.name() != "ambient")
+        (t - self.used > REST || !self.in_front) && self.stage.way > 30.0 && self.top_view().is_none_or(|v| v.name() != "ambient")
     }
     fn drift_step(&self) -> f64 {
-        if self.stage_moves(self.t) {
+        let [fades, comes] = self.stage_ends();
+        let shines = self.shines(self.t);
+        if self.t < fades {
             0.0
+        } else if self.t < comes || shines {
+            // The light around the tile is so soft that every second picture of a fast screen looks the same.
+            let light = if shines { 1.5 * self.ui.every } else { 0.1 };
+            let step = if self.t < comes { light.min(self.comes_in(self.t)) } else { light };
+            // The screen only takes whole ones of its own.
+            if step < 1.5 * self.ui.every || self.ui.every > 0.0105 { 0.0 } else { step }
         } else if self.stage.speed == 0.0 && !(self.in_front && self.stage.sky.moves()) && self.rests(self.t) {
             f64::MAX
         } else if !self.in_front {
@@ -1707,7 +1758,9 @@ impl App {
         } else if self.stage.way < 30.0 {
             1.0 / 30.0
         } else {
-            0.1
+            // At its edges it moves by about a third of a point each time, which nobody sees.
+            let fast = self.g.w * 0.05 / self.stage.way;
+            (0.34 / fast.max(0.1)).within(0.1, 0.25) as f64
         }
     }
     /// Only the background moves on: everything else stays as it was drawn.
@@ -1719,7 +1772,7 @@ impl App {
     pub fn drift(&mut self, t: f64) {
         self.t = t;
         let rests = self.rests(t);
-        self.stage.tick(t, rests);
+        self.stage.tick(t, rests, !self.in_front);
         let s = self.scene_at(t);
         self.g.again(&s);
         if self.shines(t) {
@@ -2037,9 +2090,30 @@ impl App {
 
     /* ---------- Parts that many screens use ---------- */
 
+    /// The mouse only moves on over the same thing, and nothing on the screen follows it. So there's nothing new to show.
+    pub fn only_passes(&self, e: &Event) -> bool {
+        let Event::Move(x, y) = e else { return false };
+        #[cfg(feature = "measure")]
+        if std::env::var_os("BB_EVERY_MOVE").is_some() {
+            return false;
+        }
+        self.views.iter().all(|l| !l.closing && l.view.as_ref().is_some_and(|v| v.mouse_passes()))
+            && self.pane.is_none()
+            && self.intro.is_none()
+            && self.pull.is_none()
+            && self.dragging.is_none()
+            && self.ui.held == 0
+            && self.ui.mouse_in
+            && !self.ui.keys
+            && !self.no_mouse
+            && !self.ui.minded
+            && self.t - self.used < 20.0
+            && self.ui.under(*x, *y).map_or(0, |s| s.id) == self.ui.over
+    }
     /// Here's text you can write in: the pointer becomes a line.
     pub fn text_here(&mut self, a: R) {
-        if self.ui.layer == self.ui.top && !self.ui.off && self.ui.mouse_in && self.g.on_screen(a).has(self.ui.mouse.0, self.ui.mouse.1) {
+        if self.ui.layer == self.ui.top && !self.ui.off && self.ui.mouse_in && self.g.on_screen(a).has(self.ui.mouse().0, self.ui.mouse().1)
+        {
             self.text_under = true;
         }
     }
@@ -2250,5 +2324,35 @@ impl App {
             let s = d * 0.66;
             self.g.icon("check", x + (d - s) / 2.0, y + (d - s) / 2.0, s, 3.2, if done { INK } else { white(0.8) });
         }
+    }
+}
+
+/// What a background job does when it's back on the screen's side.
+pub type Done = Box<dyn FnOnce(&mut App) + Send>;
+impl App {
+    /// Does slow work on another thread, then runs what it returns here. A test waits for it.
+    pub fn in_background(&mut self, work: impl FnOnce() -> Done + Send + 'static) {
+        if self.testing {
+            return work()(self);
+        }
+        let (send, got) = std::sync::mpsc::channel();
+        let wake = self.wake.clone();
+        std::thread::spawn(move || {
+            let _ = send.send(work());
+            wake();
+        });
+        self.jobs.push(got);
+    }
+    pub fn tend_jobs(&mut self) {
+        let mut done = vec![];
+        self.jobs.retain(|r| match r.try_recv() {
+            Ok(d) => {
+                done.push(d);
+                false
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => true,
+            Err(_) => false,
+        });
+        done.into_iter().for_each(|d| d(self));
     }
 }

@@ -149,6 +149,13 @@ const COPY: u32 = 102;
 const UNDO: u32 = 103;
 const AGAIN: u32 = 104;
 const END: u32 = 105;
+const TRANSLATE: u32 = 106;
+
+/// Where Google puts words into English. An address only holds so much.
+fn translation(words: &str) -> String {
+    let some: String = words.trim().chars().take(4000).collect();
+    format!("https://translate.google.com/?sl=auto&tl=en&op=translate&text={}", crate::open::encode(&some))
+}
 
 impl App {
     /// Freezes the screen, to take a part of it.
@@ -198,11 +205,42 @@ impl App {
             self.sound(Sound::Popup);
         }
     }
+    /// Reads the words in the snip here on the computer, then has Google Translate put them into English.
+    fn translate_snip(&mut self, png: Vec<u8>) {
+        let (say, door) = std::sync::mpsc::channel();
+        let wake = self.wake.clone();
+        if self.os.real {
+            std::thread::spawn(move || {
+                let _ = say.send(crate::inside::read_picture(&png));
+                wake();
+            });
+        } else {
+            let _ = say.send(std::mem::take(&mut self.os.answer).into_iter().next());
+        }
+        self.toasts.plain("Reading the words…");
+        self.busy_with.push(Box::new(move |a| {
+            let words = match door.try_recv() {
+                Err(std::sync::mpsc::TryRecvError::Empty) => return true,
+                Ok(w) => w.unwrap_or_default(),
+                Err(_) => String::new(),
+            };
+            a.toasts.hurry(a.t);
+            if words.trim().is_empty() {
+                a.toasts.problem("No words could be read in that. Windows reads the alphabets of the languages you've added to it.");
+            } else {
+                a.s.add("translated");
+                a.log.push(format!("translate {}", words.trim()));
+                a.browser_show(&translation(&words));
+            }
+            false
+        }));
+    }
     fn snip_keep(&mut self, what: u32, png: Vec<u8>, note: Option<String>) {
         let day = civil(self.now);
         let s = self.now.rem_euclid(DAY);
         let name = format!("Snip {}-{:02}-{:02} {:02}.{:02}.{:02}.png", day.0, day.1, day.2, s / 3600, s / 60 % 60, s % 60);
         match what {
+            TRANSLATE => self.translate_snip(png),
             SAVE => {
                 let file = format!("Files/Snips/{name}");
                 if let Err(e) = self.v.create(&file, &png) {
@@ -289,7 +327,7 @@ impl Snip {
         a.close(true);
         a.later.push((
             act(move |a| {
-                if back && what != FLOAT {
+                if (back || what == TRANSLATE) && what != FLOAT {
                     a.show_main();
                 }
                 match png.clone() {
@@ -302,7 +340,7 @@ impl Snip {
     }
     fn button(&mut self, a: &mut App, n: u32) {
         match n {
-            SAVE | FLOAT | COPY | END => self.done(a, n),
+            SAVE | FLOAT | COPY | END | TRANSLATE => self.done(a, n),
             UNDO => {
                 if self.strokes.pop().is_some() {
                     self.redraw(a);
@@ -330,7 +368,12 @@ impl Snip {
     }
     fn toolbar(&mut self, a: &mut App, w: f32, h: f32, k: f32) {
         let (size, gap) = (40.0 * k, 6.0 * k);
-        let words = [(SAVE, "save", "Save to note"), (FLOAT, "picture-in-picture-2", "Float"), (COPY, "copy", "Copy")];
+        let words = [
+            (SAVE, "save", "Save to note"),
+            (FLOAT, "picture-in-picture-2", "Float"),
+            (COPY, "copy", "Copy"),
+            (TRANSLATE, "languages", "Translate"),
+        ];
         let ty = font(13.5 * k).weight(600);
         let wide: f32 = words.iter().map(|x| a.g.wide(x.2, ty) + 46.0 * k + gap).sum();
         let all = (TOOLS.len() + 3) as f32 * (size + gap) + COLOURS.len() as f32 * 28.0 * k + wide + 36.0 * k;
@@ -446,6 +489,9 @@ impl View for Snip {
     fn press(&mut self, a: &mut App, n: u32) {
         self.button(a, n);
     }
+    fn mouse_passes(&self) -> bool {
+        false
+    }
     fn mouse(&mut self, a: &mut App, m: Mouse) -> bool {
         let (w, h, k) = (a.g.w, a.g.h, a.dpi);
         if self.cut.is_none() {
@@ -508,6 +554,7 @@ impl View for Snip {
             Key::Char('c') if p.ctrl => self.done(a, COPY),
             Key::Char('s') if p.ctrl => self.done(a, SAVE),
             Key::Char('p') if p.ctrl => self.done(a, FLOAT),
+            Key::Char('t') if p.ctrl => self.done(a, TRANSLATE),
             Key::Char(c @ '1'..='5') if p.plain() => self.button(a, c as u32 - '1' as u32),
             Key::Left | Key::Right | Key::Up | Key::Down | Key::Enter | Key::Space => return false,
             _ => {}
@@ -522,6 +569,12 @@ mod tests {
     use super::*;
     fn grey(w: u32, h: u32) -> Px {
         Px { px: [200, 200, 200, 255].repeat((w * h) as usize), w, h }
+    }
+    #[test]
+    fn words_go_into_the_address() {
+        let at = translation("  Guten Tag & tschüss\n");
+        assert!(at.ends_with("&text=Guten%20Tag%20%26%20tsch%C3%BCss"), "{at}");
+        assert!(translation(&"a".repeat(9000)).len() < 4200);
     }
     #[test]
     fn what_you_draw_lands_in_the_picture() {

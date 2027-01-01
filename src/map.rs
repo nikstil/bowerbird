@@ -289,7 +289,7 @@ impl MapPage {
     }
     fn menu(&mut self, a: &mut App) {
         let k = a.px();
-        let (x, y) = if a.ui.keys { (a.g.w / 2.0, a.g.h / 2.0) } else { a.ui.mouse };
+        let (x, y) = if a.ui.keys { (a.g.w / 2.0, a.g.h / 2.0) } else { a.ui.mouse() };
         let at = self.on_map(a, x, y);
         let mut o = Options::new("", r(x, y - 8.0 * k, 1.0, 1.0));
         o.add("map-pin", "Put something here…", move |a| {
@@ -627,7 +627,7 @@ impl MapPage {
     fn pin_menu(&mut self, a: &mut App, path: &str) {
         self.go(a, path);
         let item = a.note_item(path);
-        let at = a.ui.spot(pin_id(path)).map_or(r(a.ui.mouse.0, a.ui.mouse.1, 1.0, 1.0), |s| s.r);
+        let at = a.ui.spot(pin_id(path)).map_or(r(a.ui.mouse().0, a.ui.mouse().1, 1.0, 1.0), |s| s.r);
         let mut o = Options::new(&item.title, at);
         let q = || path.to_string();
         let p = q();
@@ -851,9 +851,12 @@ impl View for MapPage {
     }
     fn wheel(&mut self, a: &mut App, _dx: f32, dy: f32) {
         if self.picture.is_some() {
-            let at = a.ui.mouse;
+            let at = a.ui.mouse();
             self.zoom_by(a, (-dy.within(-1.6, 1.6) * 0.22).exp(), at);
         }
+    }
+    fn mouse_passes(&self) -> bool {
+        false
     }
     fn mouse(&mut self, a: &mut App, m: Mouse) -> bool {
         if self.picture.is_none() {

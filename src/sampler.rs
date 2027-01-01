@@ -96,6 +96,7 @@ impl Sampler {
                     .clone()
             };
             let (mut own, mut with, mut files): (HashMap<String, u32>, HashMap<String, u32>, HashMap<String, u32>) = Default::default();
+            let mut ours: HashMap<String, u32> = HashMap::new();
             let mut chains: HashMap<String, u32> = HashMap::new();
             let mut busy = 0;
             for stack in &all {
@@ -129,6 +130,8 @@ impl Sampler {
                     .filter(|n| n.0.starts_with("console") || n.0.starts_with("cw-") || n.0.starts_with("cm-"))
                     .map(|n| n.1)
                     .collect();
+                // Which of our own functions was at work, and who called it.
+                *ours.entry(seen.iter().take(4).map(|s| s.replace("bowerbird::", "")).collect::<Vec<_>>().join(" < ")).or_default() += 1;
                 seen.sort();
                 seen.dedup();
                 for s in seen {
@@ -149,6 +152,7 @@ impl Sampler {
                 }
             };
             show("by file", files, 10);
+            show("our own function at work", ours, 60);
             show("in the function itself", own, 34);
             show("with everything it calls", with, 60);
             show("who asked for it", chains, 14);

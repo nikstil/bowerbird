@@ -1074,9 +1074,12 @@ impl View for TimesPage {
             self.throw = 0.0;
             self.slow = false;
         } else {
-            let x = a.ui.mouse.0;
+            let x = a.ui.mouse().0;
             self.zoom_by(a, -dy * 0.28, Some(x));
         }
+    }
+    fn mouse_passes(&self) -> bool {
+        false
     }
     fn mouse(&mut self, a: &mut App, m: Mouse) -> bool {
         match m {

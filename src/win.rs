@@ -635,6 +635,38 @@ pub fn start_again(broke: bool) {
     }
     let _ = c.args(["--after", &std::process::id().to_string()]).spawn();
 }
+/// A shortcut at `path` that starts `target`.
+pub fn make_shortcut(path: &Path, target: &Path) -> bool {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        (|| -> Result<()> {
+            let l: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+            l.SetPath(&wide(&target.to_string_lossy()))?;
+            if let Some(folder) = target.parent() {
+                l.SetWorkingDirectory(&wide(&folder.to_string_lossy()))?;
+            }
+            l.cast::<IPersistFile>()?.Save(&wide(&path.to_string_lossy()), true)
+        })()
+        .is_ok()
+    }
+}
+/// Writes one word of your own part of the registry.
+pub fn set_registry(key: &str, name: &str, value: &str) {
+    let v: Vec<u16> = value.encode_utf16().chain([0]).collect();
+    unsafe {
+        let _ = RegSetKeyValueW(HKEY_CURRENT_USER, &wide(key), &wide(name), REG_SZ.0, Some(v.as_ptr().cast()), v.len() as u32 * 2);
+    }
+}
+pub fn drop_registry(key: &str) {
+    unsafe {
+        let _ = RegDeleteKeyW(HKEY_CURRENT_USER, &wide(key));
+    }
+}
+/// A question from Windows, for before the app is up. With `yes_no` off it only says something.
+pub fn ask_box(text: &str, yes_no: bool) -> bool {
+    let kind = if yes_no { MB_YESNO | MB_ICONQUESTION } else { MB_OK | MB_ICONINFORMATION };
+    unsafe { MessageBoxW(None, &wide(text), w!("Bowerbird"), kind | MB_SETFOREGROUND) != IDNO }
+}
 /// A plain message from Windows, for when the app itself can't show anything.
 pub fn say_box(text: &str) {
     unsafe {

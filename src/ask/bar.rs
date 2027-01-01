@@ -241,6 +241,9 @@ impl View for Bar {
     fn wheel(&mut self, a: &mut App, _dx: f32, dy: f32) {
         self.scroll.by(dy * ROW * a.dpi);
     }
+    fn mouse_passes(&self) -> bool {
+        false
+    }
     fn mouse(&mut self, a: &mut App, m: Mouse) -> bool {
         let size = 21.0 * a.dpi;
         match m {

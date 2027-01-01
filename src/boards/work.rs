@@ -285,7 +285,7 @@ impl BoardPage {
         self.put_part(a, b, 28.0, 28.0);
     }
     pub(super) fn paste(&mut self, a: &mut App) {
-        let at = if a.ui.keys { None } else { Some(self.lens(a).back(a.ui.mouse.0, a.ui.mouse.1)) };
+        let at = if a.ui.keys { None } else { Some(self.lens(a).back(a.ui.mouse().0, a.ui.mouse().1)) };
         if let Some(png) = a.os.paste_picture() {
             let folder = self.folder();
             if let Some(p) = a.put_in(&png, "Pasted.png", &folder) {
@@ -451,7 +451,7 @@ impl BoardPage {
     }
     fn spot_of_chosen(&self, a: &App) -> R {
         if !a.ui.keys {
-            return r(a.ui.mouse.0, a.ui.mouse.1 - 6.0, 1.0, 1.0);
+            return r(a.ui.mouse().0, a.ui.mouse().1 - 6.0, 1.0, 1.0);
         }
         match self.board.space(Some(&self.on)) {
             Some(b) if !self.on.is_empty() => {
@@ -467,7 +467,7 @@ impl BoardPage {
                 a.with_view::<BoardPage, _>(f);
             }
         };
-        let at = if a.ui.keys { r(a.g.w / 2.0 - 40.0, a.g.h * 0.24, 80.0, 10.0) } else { r(a.ui.mouse.0, a.ui.mouse.1, 1.0, 1.0) };
+        let at = if a.ui.keys { r(a.g.w / 2.0 - 40.0, a.g.h * 0.24, 80.0, 10.0) } else { r(a.ui.mouse().0, a.ui.mouse().1, 1.0, 1.0) };
         let mut o = Options::new(stem(&self.path), at);
         o.add("type", "Write a card", me(|v, a| v.tool(a, 0)));
         o.add("image-plus", "Add pictures…", me(|v, a| v.tool(a, 1)));

@@ -93,7 +93,7 @@ fn read(dir: PathBuf, fetch: bool) -> Option<Engine> {
     let _ = std::fs::write(&kept, e.serialize());
     Some(e)
 }
-fn download(from: &str, to: &std::path::Path) -> bool {
+pub(crate) fn download(from: &str, to: &std::path::Path) -> bool {
     use windows::Win32::System::Com::Urlmon::URLDownloadToFileW;
     let (from, to) = (windows_core::HSTRING::from(from), windows_core::HSTRING::from(to.as_os_str()));
     unsafe { URLDownloadToFileW(None, &from, &to, 0, None).is_ok() }

@@ -17,6 +17,29 @@ pub const MONTHS: [&str; 12] =
     ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 pub const WEEKDAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
+/// Writes beside it first, so a file is never half there.
+pub fn put_file(p: &std::path::Path, b: &[u8]) -> std::io::Result<()> {
+    if let Some(d) = p.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    let mut new = p.as_os_str().to_os_string();
+    new.push(".new");
+    std::fs::write(&new, b)?;
+    std::fs::rename(&new, p)
+}
+/// Keeps something in a small file of its own.
+pub fn keep_in<T: serde::Serialize + ?Sized>(p: &std::path::Path, what: &T) -> std::io::Result<()> {
+    put_file(p, &serde_json::to_vec(what)?)
+}
+/// What was kept in a small file. One that can't be understood is set aside, so it isn't written over.
+pub fn kept_in<T: serde::de::DeserializeOwned + Default>(p: &std::path::Path) -> T {
+    let Ok(b) = std::fs::read(p) else { return T::default() };
+    serde_json::from_slice(&b).unwrap_or_else(|_| {
+        let _ = std::fs::rename(p, p.with_extension("damaged"));
+        T::default()
+    })
+}
+
 pub fn re(s: &str) -> Regex {
     Regex::new(s).unwrap()
 }
@@ -556,6 +579,19 @@ pub fn natural(a: &str, b: &str) -> std::cmp::Ordering {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn small_files_are_kept_whole_and_damaged_ones_set_aside() {
+        let d = std::env::temp_dir().join(format!("bowerbird-keep-{}", std::process::id()));
+        let p = d.join("deep").join("list.json");
+        assert!(kept_in::<Vec<u32>>(&p).is_empty());
+        keep_in(&p, &vec![1u32, 2, 3]).unwrap();
+        assert_eq!(kept_in::<Vec<u32>>(&p), [1, 2, 3]);
+        assert!(!d.join("deep").join("list.json.new").exists());
+        std::fs::write(&p, "[1, 2").unwrap();
+        assert!(kept_in::<Vec<u32>>(&p).is_empty());
+        assert_eq!(std::fs::read_to_string(p.with_extension("damaged")).unwrap(), "[1, 2");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
     fn t(s: &str) -> i64 {
         let n: Vec<i64> = s.split(|c: char| !c.is_ascii_digit()).map(|v| v.parse().unwrap()).collect();
         days_from(n[0], n[1], n[2]) * DAY + n[3] * 3600 + n[4] * 60

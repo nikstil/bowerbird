@@ -478,6 +478,9 @@ impl View for KinPage {
             a.open_note(&p, None);
         }
     }
+    fn mouse_passes(&self) -> bool {
+        false
+    }
     fn mouse(&mut self, a: &mut App, m: Mouse) -> bool {
         match m {
             Mouse::Down(x, y) if y > a.top_y() + a.m(110.0, 150.0) => {

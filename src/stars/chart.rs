@@ -150,22 +150,36 @@ fn pointed(n: usize, inner: f32) -> String {
     }
     s + "Z"
 }
-/// A star the way star charts draw them: the more links, the more points. x, y, how large, turned by how much, in which colour.
-pub fn star(a: &mut App, links: usize, (x, y): (f32, f32), size: f32, turn: f32, c: Colour) {
-    let (n, inner) = match links {
+/// How many points the star of a note has, and how far in it goes between them: the more links, the more points.
+fn points(links: usize) -> (usize, f32) {
+    match links {
         8.. => (8, 0.46),
         5..8 => (6, 0.44),
         2..5 => (5, 0.42),
         _ => (4, 0.34),
-    };
-    a.g.save();
+    }
+}
+/// The same as `star`, for the list of what's drawn together. p: one point on this screen.
+pub fn stars(list: &mut Vec<Thread>, links: usize, (x, y): (f32, f32), size: f32, turn: f32, c: Colour, p: f32) {
+    let (n, inner) = points(links);
+    list.push(Thread::star(x, y, size, n, inner, turn * PI / n as f32, c));
+    if n > 5 && size > 5.0 * p {
+        list.push(Thread::dot(x, y, size * 0.21, with(NIGHT, c[3])));
+    }
+}
+/// A star the way star charts draw them. x, y, how large, turned by how much, in which colour.
+pub fn star(a: &mut App, links: usize, (x, y): (f32, f32), size: f32, turn: f32, c: Colour) {
+    let (n, inner) = points(links);
     if turn != 0.0 {
+        a.g.save();
         a.g.spin(x, y, turn * 180.0 / n as f32);
     }
     if !a.g.stamp(key("star", n), || Cow::Owned(pointed(n, inner)), (x, y), size / 100.0, c) {
         a.ui.moving = true;
     }
-    a.g.restore();
+    if turn != 0.0 {
+        a.g.restore();
+    }
     // The brightest have a hole in the middle, like in old charts.
     if n > 5 && size > 5.0 * a.px() {
         a.g.dot(x, y, size * 0.21, with(NIGHT, c[3]));
@@ -228,7 +242,7 @@ impl Chart<'_> {
             [(x + far * 0.82, y - far * 0.57, q), (x + far * 0.82, y + far * 0.57, q)]
         })
     }
-    pub fn draw(&self, a: &mut App) {
+    pub fn draw(&self, a: &mut App, dots: &mut Vec<Thread>) {
         let (p, s) = (a.px(), self.scale);
         let mut ready = true;
         // It opens like an instrument: the rims turn into place, then the figures are drawn, line by line.
@@ -279,7 +293,7 @@ impl Chart<'_> {
             };
             art("days", &days, 0.55, with(IVORY, 0.42));
             art("rim", &rim, 1.15, with(IVORY, 0.72));
-            let size = (r * RIM * 0.36).within(5.0 * a.dpi, 26.0 * a.dpi);
+            let size = ((r * RIM * 0.36).within(5.0 * a.dpi, 26.0 * a.dpi) * 2.0).round() / 2.0;
             if size > 7.0 * a.dpi {
                 for m in 0..12usize {
                     let from = days_from(2028, 1, 1);
@@ -311,7 +325,7 @@ impl Chart<'_> {
                 let (year, m, d) = civil(t);
                 let month = &MONTHS[m as usize - 1][..3];
                 let says = if year == civil(a.now).0 { format!("{d} {month}") } else { format!("{d} {month} {year}") };
-                let size = (r * RIM * 0.42).within(9.0 * a.dpi, 16.0 * a.dpi);
+                let size = ((r * RIM * 0.42).within(9.0 * a.dpi, 16.0 * a.dpi) * 2.0).round() / 2.0;
                 let v = a.g.words(&says, font(size).weight(700).centre(), 120.0 * a.dpi);
                 let (tx, ty) = (x + dx * (out + 14.0 * p + size), y + dy * (out + 4.0 * p + size));
                 a.g.say(&v, tx - 60.0 * a.dpi, ty - v.h / 2.0, GOLD);
@@ -361,7 +375,7 @@ impl Chart<'_> {
         for (x, y, g) in self.free {
             let (x, y) = self.at(*x, *y);
             if x > -4.0 && x < a.g.w + 4.0 && y > -4.0 && y < a.g.h + 4.0 {
-                a.g.dot(x, y, 1.35 * p, with(IVORY, if self.lit == Some(*g) { k * 1.8 } else { k }));
+                dots.push(Thread::dot(x, y, 1.35 * p, with(IVORY, if self.lit == Some(*g) { k * 1.8 } else { k })));
             }
         }
         if let Some([up, down]) = Self::small(self.halves) {

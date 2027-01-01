@@ -141,8 +141,15 @@ pub struct Cut {
     /// How heavy, from 100 to 900. 0: as each text comes.
     pub weight: u16,
     pub italic: bool,
+    /// Larger or smaller than usual, in percent.
+    pub size: i8,
+    /// More or less room between letters, in hundredths of the letter size.
+    pub apart: i8,
 }
 impl Cut {
+    pub fn grow(self) -> f32 {
+        1.0 + f32::from(self.size.clamp(-25, 30)) / 100.0
+    }
     /// What a weight is called.
     pub fn name(weight: u16) -> &'static str {
         match weight {
@@ -348,6 +355,18 @@ pub struct Words {
     pub w: f32,
     pub h: f32,
     pub lines: u32,
+    /// Where its letters begin, if they don't stand at the left.
+    left: f32,
+    /// A number of its own.
+    n: u64,
+}
+/// The next number for some words.
+fn number() -> u64 {
+    thread_local! { static N: std::cell::Cell<u64> = const { std::cell::Cell::new(0) }; }
+    N.with(|n| {
+        n.set(n.get() + 1);
+        n.get()
+    })
 }
 
 fn has_emoji(t: &[u16]) -> bool {
@@ -457,6 +476,116 @@ struct Pass {
     raster: ID3D11RasterizerState,
     blank: ID3D11ShaderResourceView,
 }
+/// A thin curve, a dot, a star, a glow or a ring: one of many that are drawn together.
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub struct Thread {
+    from: [f32; 2],
+    bends: [f32; 2],
+    to: [f32; 2],
+    half: f32,
+    dot: f32,
+    colour: [f32; 4],
+}
+impl Thread {
+    pub fn curve(from: (f32, f32), bends: (f32, f32), to: (f32, f32), width: f32, c: Colour) -> Thread {
+        Thread { from: from.into(), bends: bends.into(), to: to.into(), half: width / 2.0, dot: 0.0, colour: c }
+    }
+    pub fn line(from: (f32, f32), to: (f32, f32), width: f32, c: Colour) -> Thread {
+        Thread::curve(from, ((from.0 + to.0) / 2.0, (from.1 + to.1) / 2.0), to, width, c)
+    }
+    pub fn dot(x: f32, y: f32, radius: f32, c: Colour) -> Thread {
+        Thread { from: [x, y], bends: [x, y], to: [x, y], half: radius, dot: 1.0, colour: c }
+    }
+    /// A star with n points. inner: how far from the middle it is between two of them, compared with a tip. turn: in radians. This one, `glow`
+    /// and `round` only exist for the chip: `draw` leaves them out.
+    pub fn star(x: f32, y: f32, size: f32, n: usize, inner: f32, turn: f32, c: Colour) -> Thread {
+        Thread { from: [x, y], bends: [turn, 0.0], to: [n as f32, inner], half: size, dot: 2.0, colour: c }
+    }
+    /// The light of `Gfx::spark`.
+    pub fn glow(x: f32, y: f32, radius: f32, c: Colour) -> Thread {
+        Thread { from: [x, y], bends: [0.0; 2], to: [0.0; 2], half: radius, dot: 3.0, colour: c }
+    }
+    pub fn round(x: f32, y: f32, radius: f32, width: f32, c: Colour) -> Thread {
+        Thread { from: [x, y], bends: [0.0; 2], to: [width, 0.0], half: radius, dot: 4.0, colour: c }
+    }
+    /// One by one. A curve is a few short straight pieces, as many as its bend needs, and only those on the screen. As one shape, the
+    /// processor would cut it up again for every picture, which took a twentieth of a second for the long ones seen from close up.
+    pub fn draw(&self, g: &Gfx) {
+        let (f, m, t) = (self.from, self.bends, self.to);
+        if self.dot > 1.5 {
+            return;
+        }
+        if self.dot > 0.5 {
+            return g.dot(f[0], f[1], self.half, self.colour);
+        }
+        let out = |a: [f32; 2], b: [f32; 2]| {
+            let w = self.half * 2.0;
+            a[0].max(b[0]) < -w || a[0].min(b[0]) > g.w + w || a[1].max(b[1]) < -w || a[1].min(b[1]) > g.h + w
+        };
+        // The furthest a piece gets from the curve is a quarter of this bend, divided by the number of pieces squared.
+        let bend = (f[0] - 2.0 * m[0] + t[0]).hypot(f[1] - 2.0 * m[1] + t[1]);
+        let n = (bend / 1.4).sqrt().ceil().within(1.0, 40.0) as usize;
+        let mut a = f;
+        for i in 1..=n {
+            let s = i as f32 / n as f32;
+            let (near, mid, far) = ((1.0 - s) * (1.0 - s), 2.0 * (1.0 - s) * s, s * s);
+            let b = [near * f[0] + mid * m[0] + far * t[0], near * f[1] + mid * m[1] + far * t[1]];
+            if !out(a, b) {
+                g.thread(a[0], a[1], b[0], b[1], self.half * 2.0, self.colour);
+            }
+            a = b;
+        }
+    }
+}
+/// What it takes to draw them. Only the sky needs it, so it's made when it's first used.
+struct Loom {
+    vs: ID3D11VertexShader,
+    ps: ID3D11PixelShader,
+    data: ID3D11Buffer,
+    blend: ID3D11BlendState,
+    /// The list on the chip: how many fit.
+    list: Option<(ID3D11Buffer, ID3D11ShaderResourceView, usize)>,
+}
+impl Loom {
+    unsafe fn new(d3d: &ID3D11Device) -> Result<Loom> {
+        unsafe {
+            let (mut vs, mut ps, mut data, mut blend) = (None, None, None, None);
+            d3d.CreateVertexShader(include_bytes!(concat!(env!("OUT_DIR"), "/threads.vs")), None, Some(&mut vs))?;
+            d3d.CreatePixelShader(include_bytes!(concat!(env!("OUT_DIR"), "/threads.ps")), None, Some(&mut ps))?;
+            d3d.CreateBuffer(
+                &D3D11_BUFFER_DESC {
+                    ByteWidth: 32,
+                    Usage: D3D11_USAGE_DEFAULT,
+                    BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
+                    ..Default::default()
+                },
+                None,
+                Some(&mut data),
+            )?;
+            let mut look = D3D11_BLEND_DESC::default();
+            look.RenderTarget[0] = D3D11_RENDER_TARGET_BLEND_DESC {
+                BlendEnable: true.into(),
+                SrcBlend: D3D11_BLEND_ONE,
+                DestBlend: D3D11_BLEND_INV_SRC_ALPHA,
+                BlendOp: D3D11_BLEND_OP_ADD,
+                SrcBlendAlpha: D3D11_BLEND_ONE,
+                DestBlendAlpha: D3D11_BLEND_INV_SRC_ALPHA,
+                BlendOpAlpha: D3D11_BLEND_OP_ADD,
+                RenderTargetWriteMask: D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8,
+            };
+            d3d.CreateBlendState(&look, Some(&mut blend))?;
+            let none = || Error::from(E_FAIL);
+            Ok(Loom {
+                vs: vs.ok_or_else(none)?,
+                ps: ps.ok_or_else(none)?,
+                data: data.ok_or_else(none)?,
+                blend: blend.ok_or_else(none)?,
+                list: None,
+            })
+        }
+    }
+}
 struct Chip(ID3D11Device);
 unsafe impl Send for Chip {}
 struct Live {
@@ -509,6 +638,15 @@ pub struct Gfx {
     formats: RefCell<HashMap<u64, IDWriteTextFormat>>,
     families: RefCell<Vec<HSTRING>>,
     texts: RefCell<HashMap<u64, Kept>>,
+    /// For many thin lines at once. None inside: this chip can't.
+    loom: RefCell<Option<Option<Loom>>>,
+    /// How many layers are open, and whether something else than the screen is drawn on.
+    layers: u32,
+    aside: bool,
+    /// Parts of rings, ready to draw, and in which picture each was last needed.
+    arcs: RefCell<HashMap<(u32, u32, u32, i32), (Option<ID2D1GeometryRealization>, u64)>>,
+    /// The soft shadows of words on pictures, and in which picture each was last needed.
+    softs: RefCell<HashMap<u64, (ID2D1Bitmap, u64)>>,
     icons: RefCell<HashMap<&'static str, ID2D1PathGeometry1>>,
     /// Their lines, ready to draw: which icon, how wide, and for which size.
     strokes: RefCell<HashMap<(usize, u32, i32), std::result::Result<ID2D1GeometryRealization, u32>>>,
@@ -555,6 +693,11 @@ pub struct Gfx {
     comp: Option<(IDCompositionDevice, IDCompositionTarget, IDCompositionVisual)>,
 }
 
+#[cfg(feature = "measure")]
+fn off(kind: &str) -> bool {
+    static OFF: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    OFF.get_or_init(|| std::env::var("BB_OFF").unwrap_or_default()).split(',').any(|k| k == kind || k == "all")
+}
 const FORMAT: DXGI_FORMAT = DXGI_FORMAT_B8G8R8A8_UNORM;
 const BGRA: D2D1_PIXEL_FORMAT = D2D1_PIXEL_FORMAT { format: FORMAT, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED };
 
@@ -639,6 +782,9 @@ impl Awake {
     pub fn wake(screen: Option<isize>, strong: bool) -> Result<Awake> {
         unsafe {
             let (mut d3d, mut im) = (None, None);
+            // (To compare the two ways, and the two chips.)
+            #[cfg(feature = "measure")]
+            let strong = strong && std::env::var("BB_WEAK").is_err();
             let chip = if screen.is_some() || strong {
                 chip_for(windows::Win32::Graphics::Gdi::HMONITOR(screen.unwrap_or(0) as _), strong)
             } else {
@@ -649,13 +795,17 @@ impl Awake {
                 if kind == D3D_DRIVER_TYPE_UNKNOWN && chip.is_none() {
                     continue;
                 }
-                // Leave the driver its own threads: without them NVIDIA's needs 13 to 19 MB less, but a picture is ready after 12
-                // instead of 3 ms.
+                // Without threads of its own NVIDIA's driver does the same work with a third less, and a picture is ready just as soon:
+                // measured on 1 January 2027 on every page (test step `gpu`). Long ago it was slower, so measure again after large changes.
                 if D3D11CreateDevice(
                     chip,
                     kind,
                     HMODULE::default(),
-                    D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                    if cfg!(feature = "measure") && std::env::var("BB_THREADS").is_ok() {
+                        D3D11_CREATE_DEVICE_BGRA_SUPPORT
+                    } else {
+                        D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS
+                    },
                     Some(&[D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0]),
                     D3D11_SDK_VERSION,
                     Some(&mut d3d),
@@ -668,8 +818,12 @@ impl Awake {
                 }
             }
             let (d3d, im): (ID3D11Device, ID3D11DeviceContext) = (d3d.ok_or(Error::from(E_FAIL))?, im.ok_or(Error::from(E_FAIL))?);
-            // Pictures are put on the chip by other threads while this one draws.
-            if let Ok(many) = im.cast::<ID3D11Multithread>() {
+            // Other threads only make new pictures on the chip, and that's always allowed. Drawing is this thread's alone, so it needs no
+            // lock around every step: that took a tenth of the time.
+            #[cfg(feature = "measure")]
+            if std::env::var("BB_LOCK").is_ok()
+                && let Ok(many) = im.cast::<ID3D11Multithread>()
+            {
                 let _ = many.SetMultithreadProtected(true);
             }
             Ok(Awake { d3d, im })
@@ -706,6 +860,8 @@ pub fn warm_fonts() {
 /// The interface on a sheet of its own. While only the background moves, the chip puts the two together, and nothing has to be drawn again.
 struct Sheet {
     view: ID3D11ShaderResourceView,
+    /// To draw on it without Direct2D.
+    under: ID3D11RenderTargetView,
     bmp: ID2D1Bitmap1,
     good: bool,
 }
@@ -869,6 +1025,11 @@ impl Gfx {
                 formats: Default::default(),
                 families: Default::default(),
                 texts: Default::default(),
+                softs: Default::default(),
+                arcs: Default::default(),
+                loom: Default::default(),
+                layers: 0,
+                aside: false,
                 icons: Default::default(),
                 strokes: Default::default(),
                 shaped: Default::default(),
@@ -936,6 +1097,11 @@ impl Gfx {
                 formats: Default::default(),
                 families: Default::default(),
                 texts: Default::default(),
+                softs: Default::default(),
+                arcs: Default::default(),
+                loom: Default::default(),
+                layers: 0,
+                aside: false,
                 icons: Default::default(),
                 strokes: Default::default(),
                 shaped: Default::default(),
@@ -1014,6 +1180,7 @@ impl Gfx {
     pub fn begin_clear(&mut self, behind: &Scene) {
         unsafe {
             self.frame += 1;
+            self.layers = 0;
             if self.log {
                 self.seen.borrow_mut().clear();
             }
@@ -1080,6 +1247,7 @@ impl Gfx {
                 }),
             )?;
             let (size, glass) = ((self.w, self.h), self.glass.take());
+            self.aside = true;
             (self.w, self.h) = (w as f32, h as f32);
             self.stack.clear();
             self.alpha = 1.0;
@@ -1100,6 +1268,7 @@ impl Gfx {
                 None => self.dc.SetTarget(None),
             }
             (self.w, self.h) = s.size;
+            self.aside = false;
             self.glass = s.glass;
             self.stack.clear();
             self.alpha = 1.0;
@@ -1140,7 +1309,9 @@ impl Gfx {
                         ..Default::default()
                     }),
                 )?;
-                Ok(Sheet { view: view_of(&self.d3d, &tex)?, bmp, good: false })
+                let mut under = None;
+                self.d3d.CreateRenderTargetView(&tex, None, Some(&mut under))?;
+                Ok(Sheet { view: view_of(&self.d3d, &tex)?, under: under.ok_or(Error::from(E_FAIL))?, bmp, good: false })
             })()
             .ok();
         }
@@ -1335,6 +1506,7 @@ impl Gfx {
     pub fn begin(&mut self, scene: &Scene) {
         unsafe {
             self.frame += 1;
+            self.layers = 0;
             if self.log {
                 self.seen.borrow_mut().clear();
             }
@@ -1588,6 +1760,9 @@ impl Gfx {
 
     /// Gives back the memory that the chip's driver only keeps in reserve. For when nothing moves.
     pub fn rest(&self) {
+        self.softs.borrow_mut().clear();
+        self.arcs.borrow_mut().clear();
+        *self.loom.borrow_mut() = None;
         unsafe {
             if let Ok(d) = self.dc.GetDevice() {
                 d.ClearResources(0);
@@ -1596,6 +1771,15 @@ impl Gfx {
             if let Ok(d) = self.d3d.cast::<IDXGIDevice3>() {
                 d.Trim();
             }
+        }
+    }
+    /// How much of the chip's own memory this program uses, in MB.
+    pub fn chip_memory(&self) -> f64 {
+        unsafe {
+            let mut i = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+            let a = self.d3d.cast::<IDXGIDevice>().and_then(|d| d.GetAdapter()).and_then(|a| a.cast::<IDXGIAdapter3>());
+            let _ = a.and_then(|a| a.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut i));
+            i.CurrentUsage as f64 / 1048576.0
         }
     }
     /// Waits until the graphics chip is done, to measure it.
@@ -1679,6 +1863,10 @@ impl Gfx {
     }
     /// Everything until unsoft() fades as one thing.
     pub fn group(&mut self, a: R, [left, top, right, bottom]: [f32; 4], strength: f32) {
+        #[cfg(feature = "measure")]
+        if off("layer") {
+            return;
+        }
         unsafe {
             let across = left > 0.0 || right > 0.0;
             let (p0, p1, len, e0, e1) = if across {
@@ -1703,12 +1891,126 @@ impl Gfx {
                 layerOptions: D2D1_LAYER_OPTIONS1_NONE,
             };
             self.dc.PushLayer(&layer, None);
+            self.layers += 1;
             drop(std::mem::ManuallyDrop::into_inner(layer.opacityBrush));
         }
     }
     pub fn unsoft(&mut self) {
+        #[cfg(feature = "measure")]
+        if off("layer") {
+            return;
+        }
         unsafe {
             self.dc.PopLayer();
+            self.layers = self.layers.saturating_sub(1);
+        }
+    }
+    /// Draws many thin curves and dots at once: for the chip thousands are no more work than one. They fade at the top and the bottom like
+    /// in soft_clip: edges has where that begins and how high it is, from the top and from the bottom. False: they have to be drawn one by
+    /// one, because a layer is open or something else than the screen is drawn on.
+    pub fn threads(&mut self, list: &[Thread], edges: [f32; 4]) -> bool {
+        if self.layers > 0 || self.aside {
+            return false;
+        }
+        if list.is_empty() || self.alpha < 0.003 {
+            return true;
+        }
+        unsafe {
+            let Some(on) = (if self.apart { self.sheet.as_ref().map(|s| &s.under) } else { self.target.as_ref().map(|t| &t.view) }) else {
+                return false;
+            };
+            let mut loom = self.loom.borrow_mut();
+            let Some(loom) = loom.get_or_insert_with(|| Loom::new(&self.d3d).ok()) else { return false };
+            if loom.list.as_ref().is_none_or(|l| l.2 < list.len()) {
+                let room = list.len().next_power_of_two().max(512);
+                let made = (|| -> Result<_> {
+                    let (mut buffer, mut view) = (None, None);
+                    self.d3d.CreateBuffer(
+                        &D3D11_BUFFER_DESC {
+                            ByteWidth: (room * size_of::<Thread>()) as u32,
+                            Usage: D3D11_USAGE_DYNAMIC,
+                            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+                            CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32,
+                            ..Default::default()
+                        },
+                        None,
+                        Some(&mut buffer),
+                    )?;
+                    let buffer: ID3D11Buffer = buffer.ok_or(Error::from(E_FAIL))?;
+                    let mut look = D3D11_SHADER_RESOURCE_VIEW_DESC {
+                        Format: DXGI_FORMAT_R32G32B32A32_FLOAT,
+                        ViewDimension: D3D11_SRV_DIMENSION_BUFFER,
+                        ..Default::default()
+                    };
+                    look.Anonymous.Buffer.Anonymous1.FirstElement = 0;
+                    look.Anonymous.Buffer.Anonymous2.NumElements = (room * 3) as u32;
+                    self.d3d.CreateShaderResourceView(&buffer, Some(&look), Some(&mut view))?;
+                    Ok((buffer, view.ok_or(Error::from(E_FAIL))?, room))
+                })();
+                match made {
+                    Ok(l) => loom.list = Some(l),
+                    Err(_) => return false,
+                }
+            }
+            let Some((buffer, rows, _)) = &loom.list else { return false };
+            // What came before has to be on the picture first.
+            if self.dc.Flush(None, None).is_err() {
+                return false;
+            }
+            let im = &self.im;
+            let mut door = D3D11_MAPPED_SUBRESOURCE::default();
+            if im.Map(buffer, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut door)).is_err() {
+                return false;
+            }
+            let (m, alpha) = (self.mat, self.alpha);
+            let large = m.M11.hypot(m.M12);
+            let to = std::slice::from_raw_parts_mut(door.pData as *mut Thread, list.len());
+            for (to, t) in to.iter_mut().zip(list) {
+                let at = |p: [f32; 2]| [p[0] * m.M11 + p[1] * m.M21 + m.M31, p[0] * m.M12 + p[1] * m.M22 + m.M32];
+                let c = t.colour;
+                let k = c[3] * alpha;
+                let place = t.dot < 1.5;
+                *to = Thread {
+                    from: at(t.from),
+                    bends: if place { at(t.bends) } else { t.bends },
+                    to: if place {
+                        at(t.to)
+                    } else if t.dot > 3.5 {
+                        [t.to[0] * large, 0.0]
+                    } else {
+                        t.to
+                    },
+                    half: t.half * large,
+                    dot: t.dot,
+                    colour: [c[0] * k, c[1] * k, c[2] * k, k],
+                };
+            }
+            im.Unmap(buffer, 0);
+            let data = [[self.w, self.h, edges[0], edges[2]], [edges[1], edges[3], 0.0, 0.0]];
+            im.UpdateSubresource(&loom.data, 0, None, data.as_ptr() as _, 0, 0);
+            im.OMSetRenderTargets(Some(&[Some(on.clone())]), None);
+            im.OMSetBlendState(&loom.blend, None, u32::MAX);
+            im.RSSetState(&self.pass.raster);
+            im.RSSetViewports(Some(&[D3D11_VIEWPORT {
+                TopLeftX: 0.0,
+                TopLeftY: 0.0,
+                Width: self.w,
+                Height: self.h,
+                MinDepth: 0.0,
+                MaxDepth: 1.0,
+            }]));
+            im.IASetInputLayout(None);
+            im.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+            im.VSSetShader(&loom.vs, None);
+            im.PSSetShader(&loom.ps, None);
+            im.VSSetConstantBuffers(0, Some(&[Some(loom.data.clone())]));
+            im.PSSetConstantBuffers(0, Some(&[Some(loom.data.clone())]));
+            im.VSSetShaderResources(0, Some(&[Some(rows.clone())]));
+            im.DrawInstanced(42, list.len() as u32, 0, 0);
+            im.VSSetShaderResources(0, Some(&[None]));
+            im.OMSetBlendState(None, None, u32::MAX);
+            im.OMSetRenderTargets(None, None);
+            true
         }
     }
 
@@ -1731,11 +2033,19 @@ impl Gfx {
         }
     }
     pub fn block(&self, a: R, radius: f32, c: Colour) {
+        #[cfg(feature = "measure")]
+        if off("block") {
+            return;
+        }
         unsafe {
             self.dc.FillRoundedRectangle(&Self::rounded(a, radius), self.ink(c));
         }
     }
     pub fn frame(&self, a: R, radius: f32, width: f32, c: Colour) {
+        #[cfg(feature = "measure")]
+        if off("frame") {
+            return;
+        }
         unsafe {
             self.dc.DrawRoundedRectangle(&Self::rounded(a, radius), self.ink(c), width, None);
         }
@@ -1748,11 +2058,19 @@ impl Gfx {
         }
     }
     pub fn dot(&self, x: f32, y: f32, radius: f32, c: Colour) {
+        #[cfg(feature = "measure")]
+        if off("dot") {
+            return;
+        }
         unsafe {
             self.dc.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: x, Y: y }, radiusX: radius, radiusY: radius }, self.ink(c));
         }
     }
     pub fn ring(&self, x: f32, y: f32, radius: f32, width: f32, c: Colour) {
+        #[cfg(feature = "measure")]
+        if off("ring") {
+            return;
+        }
         unsafe {
             self.dc.DrawEllipse(
                 &D2D1_ELLIPSE { point: Vector2 { X: x, Y: y }, radiusX: radius, radiusY: radius },
@@ -1763,6 +2081,10 @@ impl Gfx {
         }
     }
     pub fn line(&self, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, c: Colour) {
+        #[cfg(feature = "measure")]
+        if off("line") {
+            return;
+        }
         unsafe {
             self.dc.DrawLine(Vector2 { X: x0, Y: y0 }, Vector2 { X: x1, Y: y1 }, self.ink(c), width, &self.round);
         }
@@ -1770,21 +2092,55 @@ impl Gfx {
     /// Part of a circle, for progress. From the top, clockwise, 0 to 1.
     pub fn arc(&self, x: f32, y: f32, radius: f32, part: f32, width: f32, c: Colour) {
         unsafe {
+            if c[3] * self.alpha < 0.003 || radius <= 0.0 {
+                return;
+            }
+            // While it stays the same it's made once. One that grows is another one in every picture.
+            let m = Matrix3x2 { M11: 1.0, M12: 0.0, M21: 0.0, M22: 1.0, M31: x, M32: y } * self.mat;
+            let large = m.M11.hypot(m.M12).max(m.M21.hypot(m.M22)).max(0.02);
+            let step = (large.log2() * 2.0).ceil() as i32;
+            let key = (radius.to_bits(), part.to_bits(), width.to_bits(), step);
+            let mut arcs = self.arcs.borrow_mut();
+            if let Some((Some(g), used)) = arcs.get_mut(&key)
+                && let Some(more) = &self.more
+            {
+                *used = self.frame;
+                self.dc.SetTransform(&m);
+                more.DrawGeometryRealization(&*g, self.ink(c));
+                self.dc.SetTransform(&self.mat);
+                return;
+            }
             let end = part.within(0.0, 0.9999) * std::f32::consts::TAU;
             let Ok(path) = self.factory.CreatePathGeometry() else { return };
             let Ok(sink) = path.Open() else { return };
-            sink.BeginFigure(Vector2 { X: x, Y: y - radius }, D2D1_FIGURE_BEGIN_HOLLOW);
+            sink.BeginFigure(Vector2 { X: 0.0, Y: -radius }, D2D1_FIGURE_BEGIN_HOLLOW);
             sink.AddArc(&D2D1_ARC_SEGMENT {
-                point: Vector2 { X: x + radius * end.sin(), Y: y - radius * end.cos() },
+                point: Vector2 { X: radius * end.sin(), Y: -radius * end.cos() },
                 size: D2D_SIZE_F { width: radius, height: radius },
                 rotationAngle: 0.0,
                 sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
                 arcSize: if end > std::f32::consts::PI { D2D1_ARC_SIZE_LARGE } else { D2D1_ARC_SIZE_SMALL },
             });
             sink.EndFigure(D2D1_FIGURE_END_OPEN);
-            if sink.Close().is_ok() {
-                self.dc.DrawGeometry(&path, self.ink(c), width, &self.round);
+            if sink.Close().is_err() {
+                return;
             }
+            self.dc.SetTransform(&m);
+            self.dc.DrawGeometry(&path, self.ink(c), width, &self.round);
+            self.dc.SetTransform(&self.mat);
+            // The second time in a row it's worth keeping.
+            if arcs.len() > 120 {
+                let now = self.frame;
+                arcs.retain(|_, k| now - k.1 < 60);
+            }
+            let before = arcs.get(&key).is_some_and(|k| k.1 != self.frame);
+            let made = match &self.more {
+                Some(more) if before => {
+                    more.CreateStrokedGeometryRealization(&path, 0.12 / 2f32.powf(step as f32 / 2.0), width, &self.round).ok()
+                }
+                _ => None,
+            };
+            arcs.insert(key, (made, self.frame));
         }
     }
 
@@ -1888,6 +2244,10 @@ impl Gfx {
     }
     /// Light that falls on a tile with round corners, from one point.
     pub fn sheen(&self, a: R, radius: f32, at: (f32, f32), size: f32, k: f32) {
+        #[cfg(feature = "measure")]
+        if off("sheen") {
+            return;
+        }
         unsafe {
             let Some(set) = self.stops(&[(0.0, white(1.0)), (0.45, white(0.42)), (1.0, white(0.0))]) else { return };
             let p = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
@@ -1944,6 +2304,10 @@ impl Gfx {
     }
     /// A block whose colour changes along a line.
     pub fn blend(&self, a: R, radius: f32, from: (f32, f32), to: (f32, f32), stops: &[(f32, Colour)]) {
+        #[cfg(feature = "measure")]
+        if off("blend") {
+            return;
+        }
         unsafe {
             if let Some(b) = self.blend_brush(Vector2 { X: from.0, Y: from.1 }, Vector2 { X: to.0, Y: to.1 }, stops, self.alpha) {
                 self.dc.FillRoundedRectangle(&Self::rounded(a, radius), &b);
@@ -1951,6 +2315,10 @@ impl Gfx {
         }
     }
     pub fn blend_frame(&self, a: R, radius: f32, width: f32, from: (f32, f32), to: (f32, f32), stops: &[(f32, Colour)]) {
+        #[cfg(feature = "measure")]
+        if off("bframe") {
+            return;
+        }
         unsafe {
             if let Some(b) = self.blend_brush(Vector2 { X: from.0, Y: from.1 }, Vector2 { X: to.0, Y: to.1 }, stops, self.alpha) {
                 self.dc.DrawRoundedRectangle(&Self::rounded(a, radius), &b, width, None);
@@ -1959,6 +2327,10 @@ impl Gfx {
     }
     /// A soft shadow under something of this size. soft is how far it reaches.
     pub fn shadow(&self, a: R, soft: f32, strength: f32) {
+        #[cfg(feature = "measure")]
+        if off("shadow") {
+            return;
+        }
         unsafe {
             let o = a.grow(soft);
             let e = (soft * 2.2).min(o.w / 2.0).min(o.h / 2.0);
@@ -1991,6 +2363,10 @@ impl Gfx {
     }
     /// Shows the part of a picture that's inside a box. whole is where all of it would be.
     pub fn part(&self, p: &Pic, a: R, radius: f32, alpha: f32, whole: R) {
+        #[cfg(feature = "measure")]
+        if off("pic") {
+            return;
+        }
         unsafe {
             let flat = p.flat.borrow();
             let Some(bmp) = &*flat else { return };
@@ -2019,7 +2395,33 @@ impl Gfx {
     /// Text on a picture: a soft shadow follows its letters, so it stands out without a dark band behind it.
     pub fn say_on(&self, w: &Words, x: f32, y: f32, c: Colour) {
         let d = (w.h * 0.045).max(1.0);
-        for (dx, dy, a) in [
+        // Seven times the same letters: that's done once, and then it's one small picture.
+        let room = (d * 2.0).ceil() + 2.0;
+        let mut kept = self.softs.borrow_mut();
+        if let Some(s) = kept.get_mut(&w.n) {
+            s.1 = self.frame;
+        } else if let Some(b) = self.soft(w, d, room) {
+            if kept.len() > 160 {
+                let now = self.frame;
+                kept.retain(|_, k| now - k.1 < 120);
+            }
+            kept.insert(w.n, (b, self.frame));
+        }
+        if let Some((b, _)) = kept.get(&w.n) {
+            let size = unsafe { b.GetSize() };
+            let to = r((x + w.left).round() - room, y.round() - room, size.width, size.height);
+            unsafe {
+                self.dc.DrawBitmap(b, Some(&to.d2d()), self.alpha, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
+            }
+            return self.say(w, x, y, c);
+        }
+        for (dx, dy, a) in Self::soft_steps(d) {
+            self.letters(w, x + dx, y + dy, night(a));
+        }
+        self.say(w, x, y, c);
+    }
+    fn soft_steps(d: f32) -> [(f32, f32, f32); 7] {
+        [
             (0.0, d * 0.4, 0.3),
             (-d, 0.0, 0.13),
             (d, 0.0, 0.13),
@@ -2027,10 +2429,27 @@ impl Gfx {
             (0.0, d * 1.6, 0.16),
             (-d * 1.5, d * 1.5, 0.08),
             (d * 1.5, d * 1.5, 0.08),
-        ] {
-            self.letters(w, x + dx, y + dy, night(a));
+        ]
+    }
+    /// The soft shadow of some words as a picture, with so much room around it.
+    fn soft(&self, w: &Words, d: f32, room: f32) -> Option<ID2D1Bitmap> {
+        unsafe {
+            let size = D2D_SIZE_F { width: (w.w + room * 2.0).ceil(), height: (w.h + room * 2.0).ceil() };
+            if size.width > 2400.0 || size.height > 600.0 {
+                return None;
+            }
+            let on = self.dc.CreateCompatibleRenderTarget(Some(&size), None, None, D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE).ok()?;
+            let ink = on.CreateSolidColorBrush(&D2D1_COLOR_F::default(), None).ok()?;
+            on.BeginDraw();
+            on.Clear(None);
+            for (dx, dy, a) in Self::soft_steps(d) {
+                let c = night(a);
+                ink.SetColor(&D2D1_COLOR_F { r: c[0], g: c[1], b: c[2], a: c[3] });
+                on.DrawTextLayout(Vector2 { X: room - w.left + dx, Y: room + dy }, &w.layout, &ink, D2D1_DRAW_TEXT_OPTIONS_NONE);
+            }
+            on.EndDraw(None, None).ok()?;
+            on.GetBitmap().ok()
         }
-        self.say(w, x, y, c);
     }
     /// A soft light, strongest in its middle.
     pub fn lamp(&self, x: f32, y: f32, radius: f32, c: Colour) {
@@ -2088,6 +2507,10 @@ impl Gfx {
     }
     /// The light that a picture throws on what's around it.
     pub fn halo(&self, p: &Pic, a: R, strength: f32) {
+        #[cfg(feature = "measure")]
+        if off("halo") {
+            return;
+        }
         let Some(g) = &p.glow else { return };
         if strength < 0.01 {
             return;
@@ -2102,6 +2525,10 @@ impl Gfx {
     }
     /// Frosted glass: what's behind it, very blurred, with a colour over it and light along its edge.
     pub fn glass(&self, a: R, radius: f32, c: Colour, rim: f32) {
+        #[cfg(feature = "measure")]
+        if off("glass") {
+            return;
+        }
         unsafe {
             self.leans.set(true);
             if let Some(g) = &self.glass {
@@ -2161,6 +2588,10 @@ impl Gfx {
         }
     }
     pub fn icon(&self, name: &str, x: f32, y: f32, size: f32, width: f32, c: Colour) {
+        #[cfg(feature = "measure")]
+        if off("icon") {
+            return;
+        }
         unsafe {
             let mut kept = self.icons.borrow_mut();
             if !kept.contains_key(name) {
@@ -2257,6 +2688,10 @@ impl Gfx {
         c: Colour,
         exact: bool,
     ) -> bool {
+        #[cfg(feature = "measure")]
+        if off("etch") {
+            return true;
+        }
         const MOST: f32 = 4.0;
         if c[3] * self.alpha < 0.003 {
             return true;
@@ -2284,9 +2719,11 @@ impl Gfx {
             let slot = width.map_or(0, f32::to_bits);
             let size = 2f32.powf(step as f32 / 2.0);
             let right = |k: &(u32, i32, ID2D1GeometryRealization)| k.0 == slot && k.1 == step;
+            // While another size can stand in, making this one may take less of a picture, so zooming stays smooth.
+            let most = if e.made.iter().any(|k| k.0 == slot) { MOST / 3.0 } else { MOST };
             if let Some(more) = &self.more
                 && !e.made.iter().any(right)
-                && (spent() <= MOST || exact)
+                && (spent() <= most || exact)
             {
                 let from = std::time::Instant::now();
                 let shape = match width {
@@ -2296,7 +2733,7 @@ impl Gfx {
                 took(from.elapsed().as_secs_f32() * 1000.0);
                 if let Ok(g) = shape {
                     // Of one line there are never more than a few sizes.
-                    if e.made.iter().filter(|k| k.0 == slot).count() >= 3
+                    if e.made.iter().filter(|k| k.0 == slot).count() >= 4
                         && let Some(oldest) = e.made.iter().position(|k| k.0 == slot)
                     {
                         e.made.remove(oldest);
@@ -2318,10 +2755,6 @@ impl Gfx {
             self.more.is_none() || ready.is_some_and(|k| k.1 == step)
         }
     }
-    /// Lets go of a drawing that won't be used again.
-    pub fn unetch(&self, key: u64) {
-        self.etched.borrow_mut().remove(&key);
-    }
     /// Words around a circle. mid: where their middle is, 0 at the right and clockwise. low: they stand below the middle of the circle, so
     /// they're read from the other side. gap: extra room between two letters.
     #[allow(clippy::too_many_arguments)]
@@ -2338,7 +2771,9 @@ impl Gfx {
             if l != ' ' {
                 let (px, py) = (x + radius * a.cos(), y + radius * a.sin());
                 self.save();
-                self.spin(px, py, a.to_degrees() + way * 90.0);
+                // In steps of half a degree, which nobody sees: each other angle is another letter for Direct2D, made from scratch. While
+                // you zoom that would be all of them in every picture.
+                self.spin(px, py, ((a.to_degrees() + way * 90.0) * 2.0).round() / 2.0);
                 let v = self.words(l.encode_utf8(&mut b), t, 200.0);
                 self.say(&v, px - w / 2.0, py - base, c);
                 self.restore();
@@ -2501,6 +2936,10 @@ impl Gfx {
             t.which(self.normal).hash(h);
         }
     }
+    /// The style you chose for this kind of text. Text in a font of its own keeps its own.
+    fn cut(&self, t: &Type) -> Cut {
+        if t.family == 0 && !t.mono { self.cuts[t.which(self.normal)] } else { Cut::default() }
+    }
     fn format(&self, t: &Type) -> IDWriteTextFormat {
         unsafe {
             let mut h = std::hash::DefaultHasher::new();
@@ -2510,7 +2949,7 @@ impl Gfx {
                 .entry(h.finish())
                 .or_insert_with(|| {
                     let other = self.families.borrow().get((t.family as usize).wrapping_sub(1)).cloned();
-                    let cut = if other.is_none() && !t.mono { self.cuts[t.which(self.normal)] } else { Cut::default() };
+                    let cut = self.cut(t);
                     let family = if let Some(f) = &other {
                         PCWSTR(f.as_ptr())
                     } else if t.mono {
@@ -2625,8 +3064,10 @@ impl Gfx {
         unsafe {
             let l = self.dw.CreateTextLayout(text, &self.format(t), width.within(1.0, 1e6), 1e6)?;
             let all = DWRITE_TEXT_RANGE { startPosition: 0, length: text.len() as u32 };
-            if t.apart != 0.0 {
-                let _ = l.cast::<IDWriteTextLayout1>()?.SetCharacterSpacing(0.0, t.apart * t.size, 0.0, all);
+            let cut = self.cut(t);
+            let apart = t.apart + f32::from(cut.apart) / 100.0;
+            if apart != 0.0 {
+                let _ = l.cast::<IDWriteTextLayout1>()?.SetCharacterSpacing(0.0, apart * t.size * cut.grow(), 0.0, all);
             }
             if t.digits
                 && let Ok(set) = self.dw.CreateTypography()
@@ -2712,10 +3153,12 @@ impl Gfx {
                 l.GetMetrics(&mut m)?;
                 Ok(Words {
                     rich: true,
+                    left: m.left,
+                    n: number(),
                     emoji: has_emoji(&all),
                     text: String::new(),
                     w: m.width.min(width),
-                    h: m.lineCount as f32 * t.size * t.height,
+                    h: m.lineCount as f32 * t.size * self.cut(&t).grow() * t.height,
                     lines: m.lineCount,
                     layout: l,
                 })
@@ -2787,10 +3230,12 @@ impl Gfx {
                 l.GetMetrics(&mut m)?;
                 Ok(Words {
                     rich: false,
+                    left: m.left,
+                    n: number(),
                     emoji: has_emoji(&text),
                     text: String::new(),
                     w: m.width.min(width),
-                    h: m.lineCount as f32 * t.size * t.height,
+                    h: m.lineCount as f32 * t.size * self.cut(t).grow() * t.height,
                     lines: m.lineCount,
                     layout: l,
                 })
@@ -2827,6 +3272,10 @@ impl Gfx {
         self.letters(w, x, y, c);
     }
     fn letters(&self, w: &Words, x: f32, y: f32, c: Colour) {
+        #[cfg(feature = "measure")]
+        if off("text") {
+            return;
+        }
         unsafe {
             if w.rich {
                 for (b, i) in self.inks.iter().zip(INKS) {
@@ -2846,6 +3295,22 @@ impl Gfx {
         let w = self.words(text, t, width);
         self.say(&w, x, y, c);
         (w.w, w.h)
+    }
+    /// Where each letter of a word begins, as the font spaces it, from the first one's.
+    pub fn letter_places(&self, text: &str, t: Type) -> Vec<f32> {
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        let Ok(l) = self.lay(&wide, &t, 1e5) else { return vec![] };
+        let mut at = 0u32;
+        text.chars()
+            .map(|c| {
+                let (mut x, mut y, mut hit) = (0.0, 0.0, DWRITE_HIT_TEST_METRICS::default());
+                unsafe {
+                    let _ = l.HitTestTextPosition(at, false, &mut x, &mut y, &mut hit);
+                }
+                at += c.len_utf16() as u32;
+                x
+            })
+            .collect()
     }
     /// How wide a text is on one line.
     pub fn wide(&self, text: &str, t: Type) -> f32 {

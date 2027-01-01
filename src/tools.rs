@@ -10,7 +10,101 @@ const GEMINI_AT: &str = "https://gemini.google.com/app";
 pub fn key_named(view: &str) -> Option<&'static str> {
     ALL.iter().map(|t| t.0).find(|k| *k == view)
 }
-const ALL: [(&str, &str, &str, &str, usize, &str); 41] = [
+const ALL: [(&str, &str, &str, &str, usize, &str); 114] = [
+    (
+        "psd",
+        "Look inside a PSD",
+        "file-image",
+        "facets",
+        1,
+        "A Photoshop file's layers and folders without Photoshop, each as a picture of its own.",
+    ),
+    ("values", "Flat values", "contrast", "halo", 2, "A picture in a few flat greys, to block in a painting from."),
+    ("lightball", "Light ball", "sun", "lights", 4, "A head or a ball under your own lights, such as grey left and red right."),
+    ("skin", "Skin mixer", "palette", "ribbons", 5, "Light, middle and shadow skin tones under any light."),
+    ("brushes", "Brush shelf", "brush", "weave", 3, "Every brush in your .abr files, each with a real stroke."),
+    ("separations", "Shirt separations", "layers", "crest", 0, "A design split into ink colours for screen printing."),
+    ("riso", "Riso and halftone", "grid-3x3", "lights", 2, "Print effects with real dots."),
+    ("trace", "Trace to vector", "spline", "contours", 1, "A drawing becomes shapes in an SVG file."),
+    ("pose", "Pose doll", "user-round", "halo", 3, "A figure to bend and light, that floats over your painting."),
+    ("rules", "Rules", "zap", "contours", 4, "When a game starts or at a set time, do something by itself."),
+    ("fit", "Make it fit", "gauge", "facets", 5, "A picture, film or sound made small enough for a size limit."),
+    ("convert", "Convert", "repeat", "weave", 0, "HEIC, WebP, MOV or Word into the kind you need."),
+    ("rename", "Rename many", "pencil", "ribbons", 1, "Many files renamed at once, shown first, with undo."),
+    ("ontop", "Keep on top", "pin", "halo", 2, "Any window kept above the others."),
+    ("ladder", "Tier ladder", "arrow-up-down", "halo", 3, "Your power tiers as a ladder, with your characters standing on it."),
+    ("spell", "Spell lab", "zap", "lights", 4, "Energy and burn for any spell, by your own rules."),
+    ("lineages", "Lineage table", "users", "weave", 5, "Every people and creature of your world, side by side."),
+    ("factions", "Faction web", "network", "crest", 0, "Your factions and who they're tied to."),
+    ("thread", "Pull one thread", "git-fork", "trails", 1, "Take one event away and see what comes loose."),
+    ("forms", "Form maker", "file-text", "facets", 2, "Papers from inside your world, stamped and signed."),
+    ("posters", "Propaganda posters", "image", "ribbons", 3, "Posters for your factions, in your own words."),
+    ("citycut", "City in section", "layers", "contours", 4, "Your city cut through: the street above, what's under below."),
+    ("flyover", "Fly over your map", "map", "halo", 5, "Your map in three dimensions, and a landscape for Blender."),
+    ("combos", "Combo notebook", "swords", "crest", 0, "Combos drawn as directions and buttons, by character or game."),
+    ("sums", "Design sums", "calculator", "facets", 2, "Print sizes, type scales, bleed, ratios and nine more sums."),
+    ("sheets", "Paper and patterns", "layout-grid", "weave", 3, "Grids, guides, storyboard and swatch sheets, gradients and noise."),
+    ("picturelab", "Picture lab", "image", "halo", 4, "Notan, value and colour maps, crops, resize, watermark and more."),
+    ("reports", "Vault reports", "file-text", "contours", 5, "Orphan notes, conflicts, glossary, quest hooks and more."),
+    ("disk", "Files and drives", "hard-drive", "ribbons", 0, "Big files, sorting downloads, zip, checksums and more."),
+    ("gametools", "Games and controller", "gamepad-2", "lights", 1, "Button and drift tests, save backups, a speedrun timer."),
+    ("joys", "Drills and small joys", "dices", "crest", 2, "Value and colour drills, gesture timer, dice, prompts."),
+    ("trainer", "Input trainer", "gamepad-2", "lights", 1, "What you press, as you press it, against your combo with its timing."),
+    ("mods", "Mod snapshot", "layers", "weave", 2, "Your mod lists before and after, for when a game breaks."),
+    ("measure", "Measure from a photo", "ruler", "facets", 3, "Mark one thing you know, such as a door, and measure the rest."),
+    ("camera", "Photo to camera", "camera", "contours", 4, "Draw along a photo's walls and get a matching Blender camera."),
+    ("realsize", "Real-size check", "box", "halo", 5, "Finds the four-metre chair in a .blend before you light it."),
+    ("samples", "Fewest samples", "gauge", "ribbons", 0, "Renders the middle at several settings; pick the lowest clean one."),
+    ("slow", "What makes it slow", "zap", "weave", 1, "The heaviest objects and largest textures of a .blend."),
+    ("skies", "Skies on a shelf", "sun", "lights", 2, "Your HDRI skies as mirror balls, side by side."),
+    ("projboard", "Project board", "layers", "crest", 3, "Your projects' to-dos in To do, Doing and Done, dragged between."),
+    ("internships", "Internships", "landmark", "contours", 4, "Where you applied, who answered and what's next."),
+    ("commands", "Voice commands", "mic", "halo", 4, "Press F8 and say “open Blender”, “go to Games” or “pause music”."),
+    ("phone", "Send to phone", "smartphone", "lights", 2, "A code your phone scans to get a file or a link from this computer."),
+    ("knows", "Who knows what", "eye", "halo", 1, "What each character knows in the year you pick."),
+    ("trade", "Trade routes", "route", "atlas", 3, "Goods moving between the places on your map."),
+    ("feasts", "Festivals", "calendar", "aurora", 5, "Holy days and feasts on your world's own calendar."),
+    ("wardrobe", "Wardrobe", "palette", "ribbons", 4, "Clothing and colours for each culture."),
+    ("buildings", "Building styles", "house", "crest", 2, "What houses look like in each region, with pictures."),
+    ("meetings", "Chance meetings", "dices", "lights", 0, "A random encounter from your places and peoples."),
+    ("story", "Story so far", "book-open", "horizon", 1, "A page for someone new to your world, made from your notes."),
+    ("model", "Model viewer", "move", "facets", 2, "Turn a model around: .glb, .obj, .stl, and .blend or .fbx through Blender."),
+    ("turntable", "Turntable", "rotate-cw", "trails", 4, "One press, and Blender films your model turning. The film is saved beside it."),
+    ("materials", "Material shelf", "circle-dot", "lights", 1, "Every material in a .blend on its own ball, to browse."),
+    ("guess", "Render guess", "timer", "horizon", 0, "How long an animation will take to render, from timing one frame of it."),
+    (
+        "printcheck",
+        "Print check",
+        "scan",
+        "weave",
+        3,
+        "Drop your artwork on it: whether it's sharp enough for A4 or a poster, has bleed, and has colours ink can print.",
+    ),
+    ("kerning", "Kerning game", "type", "halo", 5, "Space a word by hand and see how close you get to the type designer's spacing."),
+    (
+        "explain",
+        "Explain it back",
+        "message-circle-more",
+        "halo",
+        1,
+        "Explain a topic from memory, then see what your note has that you left out.",
+    ),
+    ("sprint", "Answer sprint", "timer", "trails", 3, "An exam question and five minutes to outline the answer."),
+    ("mixups", "Mix-ups", "repeat", "weave", 0, "The cards you keep getting wrong, each beside the one it looks like."),
+    ("duel", "Movement duel", "layers", "horizon", 4, "Two design movements side by side, and a quiz on telling them apart."),
+    ("today", "Today's note", "notebook-pen", "ribbons", 2, "A page for today, made when you first open it. Ctrl+D from anywhere."),
+    ("reader", "Reader", "file-text", "weave", 1, "Your PDFs, each opened at the page you stopped on."),
+    ("mockup", "Mockups", "image", "lights", 3, "Your design as a framed poster, on a tote bag, on a phone and on a book."),
+    ("stress", "Logo stress test", "scan-eye", "halo", 5, "Your logo tiny, in one colour, reversed, on a photograph and blurred."),
+    ("critique", "Critique", "pin", "trails", 0, "Pin numbered comments on your work, tick a checklist, see it in grey."),
+    ("present", "Crit presenter", "presentation", "horizon", 2, "Your work full screen, with a three-minute speaking clock."),
+    ("causes", "Cause chains", "route", "trails", 4, "Link your world's events: what happened because of what."),
+    ("canon", "Canon", "square-check", "weave", 2, "Mark each part of your world as settled or still a draft."),
+    ("queue", "Render queue", "play", "lights", 0, "Line up .blend files and they're rendered one after another while you're away."),
+    ("coach", "Shortcut coach", "keyboard", "halo", 3, "One Blender or Photoshop shortcut a day, and a quiz on the ones you know."),
+    ("bower", "The bower", "award", "ribbons", 4, "Your bird's collection: something new for everything you finish."),
+    ("couch", "Couch mode", "gamepad-2", "horizon", 1, "Use your controller as a mouse and keyboard in other programs."),
+    ("whereami", "Where was I", "flag", "trails", 5, "When a game closes, note where you got to, and see it next time."),
     (
         "session",
         "Study session",
@@ -288,6 +382,9 @@ impl App {
         self.open_web(&std::rc::Rc::new(page), None);
     }
     pub fn open_tool(&mut self, which: &str) {
+        if self.s.tools_used.insert(which.into()) {
+            self.s.dirty = true;
+        }
         match which {
             "gemini" => self.open_gemini(),
             "browser" => self.open_browser(),
@@ -303,6 +400,66 @@ impl App {
             "portfolio" => self.open_portfolio(),
             "kin" => self.open_kin(),
             "cartography" => self.open_cartography(),
+            "knows" => self.open_world(0),
+            "trade" => self.open_world(1),
+            "feasts" => self.open_world(2),
+            "wardrobe" => self.open_world(3),
+            "buildings" => self.open_world(4),
+            "meetings" => self.open_world(5),
+            "story" => self.open_world(6),
+            "phone" => self.choose_for_phone(),
+            "commands" => self.voice_command(),
+            "printcheck" => self.open_printcheck(None),
+            "model" => self.open_model(None),
+            "turntable" => self.open_blender(crate::blender::Kind::Turntable),
+            "materials" => self.open_blender(crate::blender::Kind::Materials),
+            "guess" => self.open_blender(crate::blender::Kind::Guess),
+            "kerning" => self.open_kerning(),
+            "projboard" => self.page(crate::columns::ColumnsPage::new(crate::columns::Kind::Projects)),
+            "internships" => self.page(crate::columns::ColumnsPage::new(crate::columns::Kind::Work)),
+            "measure" | "camera" | "realsize" | "samples" | "slow" | "skies" => {
+                if let Some(k) = key_named(which) {
+                    self.open_shop3d(k)
+                }
+            }
+            "combos" | "trainer" | "mods" => {
+                if let Some(k) = key_named(which) {
+                    self.open_gaming(k)
+                }
+            }
+            "ladder" | "spell" | "lineages" | "factions" | "thread" | "forms" | "posters" | "citycut" | "flyover" => {
+                if let Some(k) = key_named(which) {
+                    self.open_lore(k)
+                }
+            }
+            "rules" | "fit" | "convert" | "rename" | "ontop" => {
+                if let Some(k) = key_named(which) {
+                    self.open_laptop(k)
+                }
+            }
+            "psd" | "values" | "lightball" | "skin" | "brushes" | "separations" | "riso" | "trace" | "pose" => {
+                if let Some(k) = key_named(which) {
+                    self.open_paint(k)
+                }
+            }
+            "sums" | "sheets" | "picturelab" | "reports" | "disk" | "gametools" | "joys" => self.open_more(which, None),
+            "explain" => self.open_study(0),
+            "sprint" => self.open_study(1),
+            "mixups" => self.open_study(2),
+            "duel" => self.open_duel(),
+            "today" => self.open_today(),
+            "reader" => self.open_reader(None),
+            "mockup" => self.open_mockup(),
+            "stress" => self.open_stress(),
+            "critique" => self.open_critique(),
+            "present" => self.open_present(),
+            "causes" => self.open_world(7),
+            "canon" => self.open_world(8),
+            "queue" => self.open_queue(),
+            "coach" => self.open_coach(),
+            "couch" => self.open_couch(),
+            "bower" => self.open_bower(),
+            "whereami" => self.open_whereami(),
             "slide" => self.catch_slide(),
             "revise" => self.open_revise(),
             "recall" => self.open_recall(),
@@ -726,6 +883,12 @@ impl App {
                 };
                 info.buttons = vec![button("Open", None, act(|a| a.open_studio(None)))];
             }
+            // Every other tool: its own page, and nothing more on the tile.
+            k if k != "fonts" => {
+                if let Some(k) = key_named(k) {
+                    info.buttons = vec![button("Open", None, act(move |a| a.open_tool(k)))];
+                }
+            }
             _ => {
                 // favourites that were uninstalled wait until they're back
                 let mut l = self.s.loved_fonts.clone();
@@ -753,5 +916,15 @@ impl App {
             }
         }
         info.buttons.push(more);
+    }
+}
+
+#[cfg(test)]
+mod every_tool {
+    #[test]
+    fn has_an_icon_that_exists() {
+        for t in super::ALL {
+            assert!(crate::icons::ICONS.iter().any(|i| i.0 == t.2), "{} wants the icon {}", t.0, t.2);
+        }
     }
 }

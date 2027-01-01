@@ -111,26 +111,30 @@ impl App {
             self.sound(Sound::Untick);
             return self.toasts.with("history", format!("No more copies of {name}. The ones made stay."), Act::None);
         }
-        self.s.safe_files.push(f);
-        let stamp = self.stamp();
-        match keep_one(file, &stamp) {
-            Ok(_) => {
-                self.s.add("safe copies");
-                self.sound(Sound::Saved);
-                let dir = folder_of(file);
-                self.toasts.with(
-                    "history",
-                    format!("A copy of {name} is kept each time you save it, the last {MOST}."),
-                    act(move |a| a.os.reveal(&dir)),
-                );
-                // (Looked at again soon.)
-                self.copies.next = 0.0;
-            }
-            Err(e) => {
-                self.s.safe_files.pop();
-                self.toasts.problem(format!("A copy couldn't be made: {e}"));
-            }
-        }
+        self.s.safe_files.push(f.clone());
+        let (stamp, file) = (self.stamp(), file.to_path_buf());
+        // (A scene can be gigabytes.)
+        self.in_background(move || {
+            let kept = keep_one(&file, &stamp);
+            Box::new(move |a: &mut App| match kept {
+                Ok(_) => {
+                    a.s.add("safe copies");
+                    a.sound(Sound::Saved);
+                    let dir = folder_of(&file);
+                    a.toasts.with(
+                        "history",
+                        format!("A copy of {name} is kept each time you save it, the last {MOST}."),
+                        act(move |a| a.os.reveal(&dir)),
+                    );
+                    // (Looked at again soon.)
+                    a.copies.next = 0.0;
+                }
+                Err(e) => {
+                    a.s.safe_files.retain(|x| *x != f);
+                    a.toasts.problem(format!("A copy couldn't be made: {e}"));
+                }
+            })
+        });
     }
 }
 

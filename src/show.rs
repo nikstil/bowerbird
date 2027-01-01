@@ -304,6 +304,9 @@ impl View for Showcase {
     fn wheel(&mut self, a: &mut App, _dx: f32, _dy: f32) {
         a.close(false);
     }
+    fn mouse_passes(&self) -> bool {
+        false
+    }
     fn mouse(&mut self, a: &mut App, m: Mouse) -> bool {
         match m {
             Mouse::Move(x, y) => {

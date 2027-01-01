@@ -117,7 +117,7 @@ const fn ready(
 ) -> Ready {
     Ready { name, accent, air, tone, hours: false, font: "", back: "", art }
 }
-const READY: [Ready; 14] = [
+const READY: [Ready; 15] = [
     ready("Clear", "", &[], [50; 5], ("landscape", 1)),
     ready("Midnight", "#A9D1FF", &[("stars", 75), ("mist", 18)], [54, 36, 40, 50, 50], ("aurora", 6)),
     ready("Campfire", "#FFB06A", &[("sparks", 75), ("dust", 15)], [54, 38, 74, 45, 50], ("halo", 5)),
@@ -132,6 +132,10 @@ const READY: [Ready; 14] = [
     Ready { font: "Georgia", ..ready("Storybook", "#F2D6A2", &[("dust", 40), ("mist", 12)], [44, 46, 66, 50, 40], ("map", 10)) },
     Ready { font: "Cascadia Mono", ..ready("Arcade", "#8CFF9E", &[("stars", 45)], [84, 42, 46, 35, 0], ("weave", 2)) },
     ready("Silver", "#E3E9F2", &[("mist", 45)], [6, 48, 46, 30, 100], ("crests", 4)),
+    Ready {
+        back: "paint city 6",
+        ..ready("City in the rain", "#8FE3FF", &[("rain", 55), ("pane", 35)], [50, 46, 60, 50, 55], ("city", 6))
+    },
 ];
 impl Ready {
     fn style(&self) -> Style {
@@ -171,9 +175,11 @@ impl Style {
     }
     /// Another style for one of the three, or for all of them.
     pub fn set_cut(&mut self, which: Option<usize>, cut: Cut) {
-        match which {
-            Some(i) => self.cuts[i] = cut,
-            None => self.cuts = [cut; 3],
+        // Size and spacing are chosen apart from the face, so they stay.
+        for (i, c) in self.cuts.iter_mut().enumerate() {
+            if which.is_none_or(|w| w == i) {
+                (c.weight, c.italic) = (cut.weight, cut.italic);
+            }
         }
     }
     pub fn much(&self, k: &str) -> f32 {
@@ -201,7 +207,7 @@ pub fn back_of(s: &str) -> Option<Src> {
     let time = std::fs::metadata(s).ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64;
     Some(Src::File(s.into(), time))
 }
-pub const PAINTINGS: [&str; 14] = [
+pub const PAINTINGS: [&str; 15] = [
     "landscape",
     "ribbons",
     "contours",
@@ -216,6 +222,7 @@ pub const PAINTINGS: [&str; 14] = [
     "weave",
     "map",
     "aurora",
+    "city",
 ];
 
 /// A colour that's light and lively enough to stand out on dark pictures.

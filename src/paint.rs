@@ -119,6 +119,9 @@ impl Sheet {
     fn stops(list: &[(f64, Ink)]) -> Vec<GradientStop> {
         list.iter().map(|(at, c)| GradientStop::new(*at as f32, Self::colour(*c))).collect()
     }
+    fn plain_ink(c: Rgb, a: f64) -> Shader<'static> {
+        Shader::SolidColor(Sheet::colour((c, a)))
+    }
     fn linear(x0: f64, y0: f64, x1: f64, y1: f64, list: &[(f64, Ink)]) -> Shader<'static> {
         LinearGradient::new(
             Point::from_xy(x0 as f32, y0 as f32),
@@ -277,6 +280,7 @@ pub fn paint(kind: &str, name: &str, colours: Option<Palette>, w: u32, h: u32) -
         "weave" => weave,
         "map" => map,
         "aurora" => aurora,
+        "city" => city,
         "atlas" => atlas,
         _ => landscape,
     })(&mut s, c, &mut rand);
@@ -555,6 +559,103 @@ fn aurora(s: &mut Sheet, [night, dark, light, glow]: Palette, rand: &mut Rand) {
 }
 
 /// The sun or the moon low over a calm sea, between two headlands. For Welcome, in the colours of the time of day.
+/// A city in the rain, with a citadel floating by.
+fn city(s: &mut Sheet, [night, dark, light, glow]: Palette, rand: &mut Rand) {
+    let (w, h) = (s.w, s.h);
+    let ink = |c: Rgb, a: f64| Sheet::plain_ink(c, a);
+    s.rect(
+        0.0,
+        0.0,
+        w,
+        h,
+        Sheet::linear(
+            0.0,
+            0.0,
+            0.0,
+            h,
+            &[(0.0, (night, 1.0)), (0.55, (dark, 1.0)), (0.86, (blend(dark, glow, 0.6), 1.0)), (1.0, (night, 1.0))],
+        ),
+    );
+    // The citadel: rock hanging in the air, towers on it and a ring of light under it.
+    let (cx, cy, r) = (w * (0.62 + rand.next() * 0.14), h * 0.25, h * 0.085);
+    s.disc(cx, cy + r * 1.7, r * 2.6, Sheet::radial(cx, cy + r * 1.7, 0.0, r * 2.6, &[(0.0, (glow, 0.45)), (1.0, (glow, 0.0))]));
+    let stone = blend(night, dark, 0.35);
+    let mut rock = PathBuilder::new();
+    rock.move_to((cx - r * 2.0) as f32, cy as f32);
+    for (dx, dy) in [(-1.5, 0.5), (-0.9, 0.55), (-0.5, 1.25), (-0.1, 1.0), (0.2, 1.7), (0.6, 0.8), (1.2, 0.75), (2.0, 0.0)] {
+        rock.line_to((cx + r * dx) as f32, (cy + r * dy) as f32);
+    }
+    for (dx, dy) in [(1.5, -0.12), (-1.6, -0.12)] {
+        rock.line_to((cx + r * dx) as f32, (cy + r * dy) as f32);
+    }
+    rock.close();
+    s.fill(rock, ink(stone, 1.0));
+    for i in 0..11 {
+        let tx = cx + r * (-1.45 + i as f64 * 0.27);
+        let mid = 1.0 - (i as f64 - 5.0).abs() / 6.0;
+        let (tw, th) = (r * 0.13, r * (0.3 + mid * mid * 1.5 * (0.5 + rand.next())));
+        s.rect(tx, cy - r * 0.12 - th, tw, th, ink(stone, 1.0));
+        s.rect(tx + tw * 0.4, cy - r * 0.12 - th - r * 0.18, tw * 0.2, r * 0.18, ink(stone, 1.0));
+        s.rect(tx + tw * 0.35, cy - r * 0.12 - th * 0.7, tw * 0.3, r * 0.06, ink(light, 0.85));
+    }
+    s.stroke(
+        {
+            let mut ring = PathBuilder::new();
+            if let Some(o) = tiny_skia::Rect::from_xywh((cx - r * 1.7) as f32, (cy + r * 0.75) as f32, (r * 3.4) as f32, (r * 0.55) as f32)
+            {
+                ring.push_oval(o);
+            }
+            ring
+        },
+        (h * 0.003).max(1.0),
+        true,
+        ink(light, 0.7),
+    );
+    // Three rows of towers, the near ones darkest and with lit windows.
+    for layer in 0..3 {
+        let t = layer as f64 / 2.0;
+        let tone = blend(blend(dark, glow, 0.28), night, 0.25 + 0.75 * t);
+        let mut x = -rand.next() * w * 0.03;
+        while x < w {
+            let bw = w * (0.022 + rand.next() * 0.04) * (0.8 + t * 0.5);
+            let tall = h * (0.13 + rand.next() * rand.next() * 0.34) * (0.75 + t * 0.35);
+            let top = h * (0.84 + t * 0.07) - tall;
+            s.rect(x, top, bw, h - top, ink(tone, 1.0));
+            if rand.next() < 0.35 {
+                s.rect(x + bw * 0.46, top - h * 0.03, (bw * 0.05).max(1.0), h * 0.03, ink(tone, 1.0));
+            }
+            if layer > 0 {
+                let (cw, ch) = (h * 0.0055, h * 0.0085);
+                let mut wy = top + ch * 2.0;
+                while wy < h * 0.93 {
+                    let mut wx = x + cw;
+                    while wx < x + bw - cw * 1.5 {
+                        if rand.next() < 0.17 {
+                            let warm = rand.next() < 0.6;
+                            s.rect(wx, wy, cw, ch, ink(if warm { light } else { glow }, 0.35 + rand.next() * 0.5));
+                        }
+                        wx += cw * 2.4;
+                    }
+                    wy += ch * 2.2;
+                }
+            }
+            x += bw + w * 0.002 * rand.next();
+        }
+        // Mist between the rows.
+        let low = h * (0.86 + t * 0.06);
+        s.rect(0.0, low - h * 0.2, w, h * 0.2, Sheet::linear(0.0, low - h * 0.2, 0.0, low, &[(0.0, (glow, 0.0)), (1.0, (glow, 0.16))]));
+    }
+    // Rain.
+    for _ in 0..((w * h / 2600.0) as usize).min(2600) {
+        let (x, y) = (rand.next() * w * 1.1, rand.next() * h);
+        let long = h * (0.012 + rand.next() * 0.026);
+        let mut drop = PathBuilder::new();
+        drop.move_to(x as f32, y as f32);
+        drop.line_to((x - long * 0.22) as f32, (y + long) as f32);
+        s.stroke(drop, (h * 0.0011).max(0.8), true, ink([205, 222, 255], 0.07 + rand.next() * 0.16));
+    }
+}
+
 fn horizon(s: &mut Sheet, [night, dark, light, glow]: Palette, rand: &mut Rand) {
     let (w, h) = (s.w, s.h);
     let sea = (h * 0.7).round();

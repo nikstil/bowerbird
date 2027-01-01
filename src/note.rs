@@ -1055,7 +1055,7 @@ impl View for NotePage {
             if !calm {
                 self.draw_bar(a, 0.0);
             }
-            let (x, y) = a.ui.mouse;
+            let (x, y) = a.ui.mouse();
             if a.ui.under(x, y).is_some_and(|s| s.id == id("page text")) {
                 let all = r(0.0, 0.0, a.g.w, a.g.h);
                 a.text_here(all);
@@ -1231,7 +1231,7 @@ impl View for NotePage {
                         label: due_in(&k.text, a.now).map_or(k.text.clone(), |d| d.1),
                         text: k.text,
                         due: None,
-                        done: k.mark != ' ',
+                        done: !crate::vault::open_mark(k.mark),
                     };
                     a.tick(&t);
                     self.renewed += 1;
@@ -1352,6 +1352,9 @@ impl View for NotePage {
                 self.bar = a.t;
             }
         }
+    }
+    fn mouse_passes(&self) -> bool {
+        false
     }
     fn mouse(&mut self, a: &mut App, m: Mouse) -> bool {
         let p = self.path.clone();

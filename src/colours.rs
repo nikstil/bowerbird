@@ -1321,6 +1321,9 @@ impl View for Colours {
     fn wheel(&mut self, a: &mut App, _dx: f32, dy: f32) {
         self.body.scroll.by(dy * 120.0 * a.u);
     }
+    fn mouse_passes(&self) -> bool {
+        false
+    }
     fn mouse(&mut self, a: &mut App, m: Mouse) -> bool {
         let b = self.place;
         match m {

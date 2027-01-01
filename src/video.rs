@@ -1,6 +1,16 @@
 //! Films, right here in the window. Windows' own player reads them and hands over one picture after another; the controls are ours.
+mod extra;
 use crate::base::Within;
-use crate::{app::*, boxes::Options, gfx::*, media::*, pics::*, sounds::Sound, ui::*, vault::*};
+use crate::{
+    app::*,
+    boxes::{Form, Options},
+    gfx::*,
+    media::*,
+    pics::*,
+    sounds::Sound,
+    ui::*,
+    vault::*,
+};
 use std::{
     path::Path,
     rc::Rc,
@@ -257,6 +267,11 @@ pub struct Film {
     awake: bool,
     again: bool,
     rate: f64,
+    /// A bit that plays round and round: where it starts and ends.
+    repeat: (Option<f64>, Option<f64>),
+    tutorial: bool,
+    /// Paused by tutorial mode, so it goes on by itself.
+    held: bool,
 }
 impl Film {
     pub fn playing(&self) -> bool {
@@ -307,7 +322,7 @@ impl App {
         let at = list.iter().position(|x| x == path).unwrap_or(0);
         self.sound(Sound::Open);
         self.start_film(path);
-        let v = FilmPage { list, at, seen: self.t, pull: None, facts: None, mouse: (-1.0, -1.0), clicked: -9.0 };
+        let v = FilmPage { list, at, seen: self.t, pull: None, facts: None, mouse: (-1.0, -1.0), clicked: -9.0, notes_open: false };
         self.open_box(Box::new(v), true);
     }
     fn start_film(&mut self, path: &str) {
@@ -335,6 +350,9 @@ impl App {
             awake: false,
             again: false,
             rate: 1.0,
+            repeat: (None, None),
+            tutorial: false,
+            held: false,
         });
         self.s.add("films");
     }
@@ -448,6 +466,7 @@ impl App {
         if self.film.is_none() {
             return;
         }
+        self.tend_film_extras();
         let is = |v: &dyn View| v.name() == "film";
         let at = self.views.iter().position(|l| l.view.as_ref().is_some_and(|v| is(&**v)));
         let open = at.is_some();
@@ -596,6 +615,7 @@ pub struct FilmPage {
     facts: Option<(usize, String, String)>,
     mouse: (f32, f32),
     clicked: f64,
+    notes_open: bool,
 }
 #[derive(Clone, Copy, PartialEq)]
 enum Pull {
@@ -741,11 +761,11 @@ impl View for FilmPage {
         a.g.fill(r(0.0, 0.0, w, h), rgba(0, 0, 0, 1.0));
         a.ui.row = 1;
         a.ui.put(&a.g, id("the film"), r(0.0, 0.0, w, h), Act::Tell(1)).mouse_only = true;
-        if a.ui.mouse != self.mouse {
+        if a.ui.mouse() != self.mouse {
             if self.mouse.0 >= 0.0 && !a.ui.keys {
                 self.seen = a.t;
             }
-            self.mouse = a.ui.mouse;
+            self.mouse = a.ui.mouse();
         }
         let Some(f) = &a.film else { return };
         let (blind, there, bad, busy, playing, ended, rate, again) =
@@ -850,7 +870,7 @@ impl View for FilmPage {
             a.g.block(r(b.x, b.y, (b.w * part).max(b.h), b.h), b.h / 2.0, white(1.0));
             a.g.dot(b.x + b.w * part, b.cy(), (8.0 + 3.0 * hot) * u, white(1.0));
             if hot > 0.3 && self.pull.is_none() && all > 0.0 {
-                let x = a.ui.mouse.0.within(bar.x, bar.right());
+                let x = a.ui.mouse().0.within(bar.x, bar.right());
                 let l = length(((x - bar.x) / bar.w) * all as f32);
                 let q = a.g.words(&l, font(14.0 * k).weight(600).digits(), 200.0 * k);
                 let p = r(x - q.w / 2.0 - 11.0 * k, bar.y - 46.0 * k, q.w + 22.0 * k, 28.0 * k);
@@ -934,6 +954,7 @@ impl View for FilmPage {
             }
             a.g.dot(l.x + l.w * v, l.cy(), 6.0 * u, white(1.0));
         }
+        self.draw_extras(a, bar);
         let l = self.hints(a);
         a.draw_hints(&l);
         a.g.restore();
@@ -972,6 +993,12 @@ impl View for FilmPage {
                 a.s.dirty = true;
                 a.film_level();
             }
+            extra::LIST => {
+                self.notes_open = !self.notes_open;
+                a.sound(Sound::Tick);
+            }
+            n if n >= extra::LINE => a.jump_to_moment((n - extra::LINE) as usize),
+            n if n >= extra::REPEAT => a.film_extra(n),
             _ => {}
         }
     }
@@ -1033,6 +1060,9 @@ impl View for FilmPage {
             Key::Char('+' | '=') => self.speed(a, 1),
             Key::Char('-') => self.speed(a, -1),
             Key::Char('o') if p.plain() && !p.again => self.menu(a),
+            Key::Char('r') if p.plain() && !p.again => a.film_extra(extra::REPEAT),
+            Key::Char('n') if p.plain() && !p.again => a.film_extra(extra::NOTE),
+            Key::Char('t') if p.plain() && !p.again => a.film_extra(extra::TUTORIAL),
             _ => return false,
         }
         true
@@ -1041,6 +1071,9 @@ impl View for FilmPage {
         self.seen = a.t;
         let v = (a.s.film_level as f32 - dy.signum() * 4.0).within(0.0, 100.0);
         self.level(a, v as u32);
+    }
+    fn mouse_passes(&self) -> bool {
+        false
     }
     fn mouse(&mut self, a: &mut App, m: Mouse) -> bool {
         if a.film.as_ref().is_none_or(|f| f.bad) {

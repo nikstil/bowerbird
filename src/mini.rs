@@ -509,6 +509,9 @@ impl View for Mini {
         a.s.dirty = true;
         a.ui.moving = true;
     }
+    fn mouse_passes(&self) -> bool {
+        false
+    }
     fn mouse(&mut self, _a: &mut App, _m: Mouse) -> bool {
         false
     }
@@ -728,11 +731,14 @@ impl View for Keep {
         if a.ui.mods.0 {
             return self.solid_by(a, -dy * 0.1);
         }
-        let (x, y) = a.ui.mouse;
+        let (x, y) = a.ui.mouse();
         self.hold = ((x / a.g.w).within(0.0, 1.0), (y / a.g.h).within(0.0, 1.0));
         self.size_by(a, (-dy * 0.12).exp());
     }
     fn key(&mut self, _a: &mut App, _p: Press) -> bool {
+        false
+    }
+    fn mouse_passes(&self) -> bool {
         false
     }
     fn mouse(&mut self, a: &mut App, m: Mouse) -> bool {

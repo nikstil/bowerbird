@@ -1040,6 +1040,9 @@ impl View for PlayerPage {
         }
         page_key(a, &mut self.body, p)
     }
+    fn mouse_passes(&self) -> bool {
+        false
+    }
     fn mouse(&mut self, a: &mut App, m: Mouse) -> bool {
         match m {
             Mouse::Down(x, y) => {

@@ -1,4 +1,6 @@
 //! Writing in a note. It's the real text of the file, formatted while you type. It saves by itself.
+use crate::base::iso;
+use crate::more::text::Job;
 use crate::{
     app::*,
     base::*,
@@ -74,6 +76,7 @@ pub struct Editor {
     sug: Option<Suggest>,
     col: (f32, f32),
     bottom: f32,
+    naming: Vec<(String, std::sync::mpsc::Receiver<Option<String>>)>,
     trouble: bool,
     count: usize,
     view: f32,
@@ -254,6 +257,7 @@ impl Editor {
             sug: None,
             col: (0.0, 0.0),
             bottom: 0.0,
+            naming: vec![],
             trouble: false,
             count: 0,
             view: 1.0,
@@ -589,6 +593,7 @@ impl Editor {
     }
 
     pub fn draw(&mut self, a: &mut App, path: &str) {
+        self.tend_names(a);
         self.lay(a);
         let e = em(a);
         let (x, w) = self.col;
@@ -1040,7 +1045,7 @@ impl Editor {
         self.touch(a);
         self.suggest(a, path);
     }
-    fn paste(&mut self, a: &mut App, path: &str) {
+    fn paste(&mut self, a: &mut App, path: &str, cleaned: bool) {
         if let Some(b) = a.os.paste_picture() {
             let name = format!("Pasted {} {}.png", iso(a.now), clock(a.now).replace(':', "."));
             if let Some(p) = a.put_in(&b, &name, stem(path)) {
@@ -1048,7 +1053,10 @@ impl Editor {
             }
             return;
         }
-        let t = a.os.paste();
+        let mut t = a.os.paste();
+        if cleaned {
+            t = crate::tidy::clean(&t);
+        }
         if t.is_empty() {
             return;
         }
@@ -1060,10 +1068,45 @@ impl Editor {
             && !one.contains(char::is_whitespace)
         {
             self.f.put(&format!("[{sel}]({one})"));
+        } else if sel.is_empty()
+            && let Some(url) = crate::tidy::lone_url(one)
+        {
+            // The address goes in at once, and gets the page's name when it's known.
+            self.f.put(url);
+            self.naming.push((url.to_string(), crate::tidy::name_later(url, a.wake.clone(), a.testing)));
         } else {
             self.f.put(&t);
         }
         self.touch(a);
+    }
+    fn tend_names(&mut self, a: &mut App) {
+        let mut done = vec![];
+        self.naming.retain(|(url, got)| match got.try_recv() {
+            Ok(Some(title)) => {
+                done.push((url.clone(), title));
+                false
+            }
+            Ok(None) | Err(std::sync::mpsc::TryRecvError::Disconnected) => false,
+            Err(_) => true,
+        });
+        for (url, title) in done {
+            // Only if the address is still there by itself.
+            let Some(i) = self.f.text.find(&url) else { continue };
+            let after = self.f.text[i + url.len()..].chars().next();
+            if self.f.text[..i].ends_with(['(', '<']) || after.is_some_and(|c| !c.is_whitespace()) {
+                continue;
+            }
+            let (at, link) = (self.f.at, format!("[{title}]({url})"));
+            (self.f.from, self.f.at) = (i, i + url.len());
+            self.f.put(&link);
+            if at <= i {
+                (self.f.at, self.f.from) = (at, at);
+            } else if at > i + url.len() {
+                let moved = at + link.len() - url.len();
+                (self.f.at, self.f.from) = (moved, moved);
+            }
+            self.touch(a);
+        }
     }
     pub fn insert_line(&mut self, a: &mut App, l: &str) {
         let s = self.f.line_start(self.f.at);
@@ -1130,7 +1173,7 @@ impl Editor {
                 self.save(a, path);
                 a.sound(Sound::Saved);
             }
-            Key::Char('v') if p.ctrl => self.paste(a, path),
+            Key::Char('v') if p.ctrl => self.paste(a, path, p.shift),
             Key::Char('k') if p.ctrl => {
                 let s = self.f.chosen().to_string();
                 self.f.put(&format!("[[{s}"));
@@ -1294,7 +1337,7 @@ impl Editor {
     /// The menu under the right mouse button: better spellings, cutting and pasting.
     pub fn menu(&mut self, a: &mut App) {
         self.lay(a);
-        let (x, y) = a.ui.mouse;
+        let (x, y) = a.ui.mouse();
         let at = self.hit(a, x, y + self.scroll.at);
         let (s, t) = self.f.range();
         if at < s || at > t || s == t {
@@ -1357,7 +1400,8 @@ impl Editor {
                 a.open_sketch(Some(p.into()));
             })
         });
-        o.add("clipboard-paste", "Paste", |a| a.in_editor_at(|e, a, p| e.paste(a, p)));
+        o.add("clipboard-paste", "Paste", |a| a.in_editor_at(|e, a, p| e.paste(a, p, false)));
+        o.add("wand-sparkles", "Paste cleaned up", |a| a.in_editor_at(|e, a, p| e.paste(a, p, true)));
         o.gap();
         o.add("bold", "Bold", |a| a.in_editor(|e, a| e.wrap(a, "**")));
         o.add("circle-check", "To-do", |a| a.in_editor(|e, a| e.todo(a)));
@@ -1369,7 +1413,55 @@ impl Editor {
                 e.suggest(a, p);
             })
         });
+        o.add("type", "Change the text…", |a| a.text_menu());
         a.open(o);
+    }
+
+    /// One of the text jobs, on what's chosen or, with nothing chosen, on the note below its properties.
+    fn text_job(&mut self, a: &mut App, job: Job) {
+        let (mut s, mut t) = self.f.range();
+        if s == t {
+            let all = &self.f.text;
+            s = all.strip_prefix("---\n").and_then(|rest| rest.find("\n---\n").map(|i| i + 9)).unwrap_or(0);
+            t = all.len();
+        } else if !matches!(job, Job::Upper | Job::Lower | Job::Title | Job::Quotes) {
+            // Jobs that work line by line take whole lines.
+            s = self.f.line_start(s);
+            t = self.f.line_end(t);
+        }
+        let old = self.f.text[s..t].to_string();
+        let new = crate::more::text::run(job, &old);
+        if new == old {
+            a.toasts.plain("Nothing to change there.");
+            return a.sound(Sound::End);
+        }
+        self.f.swap(s, t, &new, s + new.len());
+        self.touch(a);
+        a.sound(Sound::Saved);
+    }
+    fn count_words(&self, a: &mut App) {
+        let (s, t) = self.f.range();
+        let part = if s == t { self.f.text.as_str() } else { self.f.chosen() };
+        a.toasts.plain(crate::more::text::counted(part));
+    }
+    fn insert_date(&mut self, a: &mut App) {
+        let today = iso(a.now);
+        self.f.put(&today);
+        self.touch(a);
+    }
+}
+impl App {
+    /// Changes to the text being written.
+    pub fn text_menu(&mut self) {
+        let k = self.px();
+        let mut o = Options::new("Change the text", r(self.g.w / 2.0, 110.0 * k, 1.0, 1.0));
+        for (job, label, icon) in crate::more::text::JOBS {
+            o.add(icon, label, move |a| a.in_editor(move |e, a| e.text_job(a, job)));
+        }
+        o.gap();
+        o.add("hash", "Count the words", |a| a.in_editor(|e, a| e.count_words(a)));
+        o.add("calendar", "Insert today's date", |a| a.in_editor(|e, a| e.insert_date(a)));
+        self.open(o);
     }
 }
 

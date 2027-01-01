@@ -96,6 +96,12 @@ pub struct Going {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Store {
+    /// The colour you mixed yourself last, so it stays on the Look page.
+    pub own_accent: String,
+    /// Look for a new version of the app now and then.
+    pub updates: bool,
+    /// When the last crash you've been told of happened.
+    pub crash_seen: i64,
     pub vault: String,
     pub name: String,
     pub sections: Vec<String>,
@@ -129,6 +135,8 @@ pub struct Store {
     pub hotkey: String,
     /// The key for the quick bar, from anywhere.
     pub quick_key: String,
+    /// One key that keeps whatever window is in front on top, or lets it go.
+    pub ontop_key: String,
     /// The key that snips the screen from any program.
     pub snip_key: String,
     /// Floating windows kept under a name.
@@ -187,6 +195,16 @@ pub struct Store {
     pub opened: Vec<(String, i64)>,
     pub spots: HashMap<String, Spot>,
     pub last: HashMap<String, String>,
+    /// Which group of tools is showing (0: all), whether unused ones are hidden, and which have been opened.
+    pub tool_group: u8,
+    /// Home starts on the category that suits the time of day.
+    pub by_hour: bool,
+    /// 0: the cross. 1: blades. 2: a grid. 3: a row.
+    pub home_style: u8,
+    /// The bird lives on Home.
+    pub bird_home: bool,
+    pub tidy_tools: bool,
+    pub tools_used: std::collections::BTreeSet<String>,
     pub own: Vec<Own>,
     pub hidden: Vec<String>,
     pub covers: HashMap<String, String>,
@@ -259,6 +277,15 @@ pub struct Store {
 impl Default for Store {
     fn default() -> Self {
         Store {
+            own_accent: String::new(),
+            tool_group: 0,
+            by_hour: false,
+            home_style: 0,
+            bird_home: true,
+            tidy_tools: false,
+            tools_used: Default::default(),
+            updates: false,
+            crash_seen: 0,
             vault: String::new(),
             name: String::new(),
             sections: ["World", "Projects", "School"].map(String::from).to_vec(),
@@ -292,6 +319,7 @@ impl Default for Store {
             screen_keys: true,
             hotkey: String::new(),
             quick_key: String::new(),
+            ontop_key: String::new(),
             snip_key: String::new(),
             layouts: vec![],
             shelf_folders: vec![],

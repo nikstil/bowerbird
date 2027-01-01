@@ -78,6 +78,9 @@ impl View for Mixer {
             self.set(a, k, v);
         }
     }
+    fn mouse_passes(&self) -> bool {
+        false
+    }
     fn mouse(&mut self, a: &mut App, m: Mouse) -> bool {
         // The buttons at the right still work.
         if let Mouse::Down(x, y) = m

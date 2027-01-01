@@ -145,6 +145,23 @@ impl Settings {
                 switch("autostart", "Start with Windows", "Opens Bowerbird when you sign in to Windows.", s.autostart, |a, v| {
                     a.set_autostart(v)
                 }),
+                switch(
+                    "by hour",
+                    "Home follows the hour",
+                    "School in the morning, Projects in the afternoon, Games in the evening, Music late at night.",
+                    s.by_hour,
+                    |a, v| {
+                        a.s.by_hour = v;
+                        a.home_by_hour();
+                    },
+                ),
+                switch(
+                    "bird home",
+                    "The bird lives on Home",
+                    "It sits above where you are, hops along, and sleeps at night.",
+                    s.bird_home,
+                    |a, v| a.s.bird_home = v,
+                ),
                 switch("intro", "Opening animation", "Points of light, before the menu comes up. Any key skips it.", s.intro, |a, v| {
                     a.s.intro = v
                 }),
@@ -208,6 +225,14 @@ impl Settings {
                     |a| a.open_looks(),
                 ),
                 button("fonts", "Fonts", &fonts_said(&s.style.fonts(), s.style.cuts), "case-sensitive", "Choose", |a| a.open_letters()),
+                pick(
+                    "home style",
+                    "How Home is laid out",
+                    "The cross of the PlayStation 3, blades side by side, a grid, or one row of big tiles.",
+                    &crate::homes::STYLES,
+                    s.home_style as usize,
+                    |a, v| a.s.home_style = v as u8,
+                ),
                 pick(
                     "effects",
                     "Moving backgrounds and lights",
@@ -455,10 +480,30 @@ impl Settings {
                     button("vault", "Where your notes are", &s.vault.replace('/', "\\"), "folder-open", "Change", |a| a.choose_vault()),
                     switch(
                         "weekly backup",
-                        "A backup every week",
+                        "Back up by itself",
                         "All your notes and boards in one small file.",
                         s.backup.weekly,
                         |a, v| a.s.backup.weekly = v,
+                    ),
+                    switch("daily backup", "Every day", "Off: once a week.", s.backup.daily, |a, v| a.s.backup.daily = v),
+                    button(
+                        "backup copy",
+                        "Copy to your NAS or a drive",
+                        &if s.backup.copy_to.is_empty() {
+                            "Each backup is also put in a folder you choose.".to_string()
+                        } else {
+                            format!("Copies go to {}.", s.backup.copy_to)
+                        },
+                        "folder",
+                        if s.backup.copy_to.is_empty() { "Choose folder" } else { "Change" },
+                        |a| a.choose_backup_copy(),
+                    ),
+                    switch(
+                        "backup work",
+                        "Copy your work files there too",
+                        "Blender, Photoshop and other project files you changed, in a folder for each day.",
+                        s.backup.work,
+                        |a, v| a.s.backup.work = v,
                     ),
                     button("backup", "Back up everything", &a.backups_said(), "archive", "Do it now", |a| a.back_up(false)),
                     button(
@@ -640,6 +685,60 @@ impl Settings {
                             let p = std::path::absolute(&a.data).unwrap_or(a.data.clone());
                             a.open_outside(&p.to_string_lossy());
                         },
+                    ),
+                    button("privacy", "Privacy", "What's kept on this computer, and what goes online.", "lock", "Read", |a| {
+                        a.open_privacy()
+                    }),
+                    switch(
+                        "updates",
+                        "Tell me about new versions",
+                        "Asks the project's page at the start. Nothing about you goes with the question.",
+                        a.s.updates,
+                        |a, v| a.s.updates = v,
+                    ),
+                    button("check", "New version", "Look now.", "download", "Check", |a| a.look_for_update(true)),
+                    button(
+                        "report",
+                        "Report a problem",
+                        "A report with nothing personal in it, for you to send.",
+                        "message-circle-more",
+                        "Prepare",
+                        |a| a.open_report(),
+                    ),
+                    button("crash", "What went wrong last", "If the app has stopped unexpectedly, this says why.", "info", "Show", |a| {
+                        a.open_crash()
+                    }),
+                    button(
+                        "stick",
+                        "Put it on a USB drive",
+                        "The app and its settings, ready to run from the drive.",
+                        "move",
+                        "Choose",
+                        |a| a.choose_stick(),
+                    ),
+                    button(
+                        "install",
+                        "Install on this computer",
+                        "A copy with a Start menu shortcut, removable like any program.",
+                        "plus",
+                        "Install",
+                        |a| a.install_here(),
+                    ),
+                    button(
+                        "pack",
+                        "Share your look and sounds",
+                        "One file. Dropped on Bowerbird, it puts them on.",
+                        "external-link",
+                        "Save",
+                        |a| a.share_pack(),
+                    ),
+                    button(
+                        "memory",
+                        "Memory in use",
+                        &format!("{:.0} MB right now, the number Task Manager shows.", crate::win::memory_now()),
+                        "gauge",
+                        "Measure",
+                        |a| a.open_speed(),
                     ),
                     button(
                         "speed",
@@ -981,6 +1080,9 @@ impl View for Settings {
         }
         false
     }
+    fn mouse_passes(&self) -> bool {
+        self.pull.is_none()
+    }
     fn mouse(&mut self, a: &mut App, m: Mouse) -> bool {
         match m {
             Mouse::Down(x, y) => {
@@ -1069,5 +1171,31 @@ impl App {
         self.s.dirty = true;
         self.toasts.with("folder-open", format!("Opening {}…", last(&p.replace('\\', "/"))), Act::None);
         self.asks.push("restart");
+    }
+}
+
+/// Every switch and choice there is, for the search: (group, key, title, about). Nothing on disk is counted for it.
+pub fn every_setting(a: &App) -> Vec<(usize, &'static str, String, String)> {
+    (0..GROUPS.len())
+        .flat_map(|group| {
+            let page = Settings {
+                kept: std::cell::Cell::new(Some((0, 0))),
+                pictures: std::cell::Cell::new(Some((0, 0))),
+                group,
+                body: Body::default(),
+                tracks: vec![],
+                pull: None,
+                begun: false,
+                panel: Panel::default(),
+            };
+            page.lines(a).into_iter().map(move |l| (group, l.key, l.title, l.about))
+        })
+        .collect()
+}
+impl App {
+    /// The settings at one switch.
+    pub fn open_setting(&mut self, group: usize, key: &'static str) {
+        self.open_settings_at(group);
+        self.ui.want = Some(id(("setting", key)));
     }
 }

@@ -441,6 +441,9 @@ impl View for Form {
             self.wrong.clear();
         }
     }
+    fn mouse_passes(&self) -> bool {
+        false
+    }
     fn mouse(&mut self, a: &mut App, m: Mouse) -> bool {
         let k = a.px();
         match m {
@@ -817,6 +820,9 @@ impl View for Chooser {
         let Some(f) = self.take.clone() else { return false };
         f(a, paths);
         true
+    }
+    fn mouse_passes(&self) -> bool {
+        false
     }
     fn mouse(&mut self, a: &mut App, m: Mouse) -> bool {
         if let Mouse::Down(x, y) = m

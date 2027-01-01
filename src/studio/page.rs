@@ -816,7 +816,7 @@ impl Studio {
                     + (self.held.is_none()
                         && a.ui.mouse_in
                         && !a.ui.keys
-                        && self.trim_under(a, &recipe, a.ui.mouse.0, a.ui.mouse.1) == Some(n)) as u8 as f32
+                        && self.trim_under(a, &recipe, a.ui.mouse().0, a.ui.mouse().1) == Some(n)) as u8 as f32
                         * 0.6,
                 0.12,
             );
@@ -1123,7 +1123,7 @@ impl Studio {
             self.envelope_at = area;
             let on = match self.held {
                 Some(Held::Corner(i)) => Some(i),
-                None if !a.ui.keys => self.corner_under(a, l, a.ui.mouse.0, a.ui.mouse.1),
+                None if !a.ui.keys => self.corner_under(a, l, a.ui.mouse().0, a.ui.mouse().1),
                 _ => None,
             };
             draw_envelope(a, id("studio envelope"), area, l, on);
@@ -1166,7 +1166,7 @@ impl Studio {
         let recipe = self.recipe(a);
         let held = match self.held {
             Some(Held::Grip(i)) => Some(i),
-            None if !a.ui.keys && b.has(a.ui.mouse.0, a.ui.mouse.1) => self.grip_under(a, &recipe, a.ui.mouse.0, a.ui.mouse.1),
+            None if !a.ui.keys && b.has(a.ui.mouse().0, a.ui.mouse().1) => self.grip_under(a, &recipe, a.ui.mouse().0, a.ui.mouse().1),
             _ => None,
         }
         // With the keys, the point that belongs to the dial you're on.
@@ -2003,6 +2003,9 @@ impl View for Studio {
         }
         true
     }
+    fn mouse_passes(&self) -> bool {
+        false
+    }
     fn mouse(&mut self, a: &mut App, m: Mouse) -> bool {
         if self.say_mouse(a, &m) {
             return true;
@@ -2156,7 +2159,7 @@ impl View for Studio {
     }
     fn wheel(&mut self, a: &mut App, _dx: f32, dy: f32) {
         // Over a point of the tone curve the wheel makes it wider or narrower.
-        let (x, y) = a.ui.mouse;
+        let (x, y) = a.ui.mouse();
         if self.tone_at.has(x, y) && !a.ui.keys {
             let recipe = self.recipe(a);
             if let Some(k) = self.grip_under(a, &recipe, x, y).and_then(|n| GRIPS[n].width) {

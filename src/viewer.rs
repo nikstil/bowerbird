@@ -204,7 +204,7 @@ impl Viewer {
         let look = std::mem::replace(&mut self.mode, Mode::Look);
         match t {
             Tool::Pick if !matches!(look, Mode::Pick(..)) => {
-                let (x, y) = if a.ui.keys { (self.whole.cx(), self.whole.cy()) } else { a.ui.mouse };
+                let (x, y) = if a.ui.keys { (self.whole.cx(), self.whole.cy()) } else { a.ui.mouse() };
                 self.mode = Mode::Pick(x, y);
                 self.tool = None;
                 a.sound(Sound::Tick);
@@ -403,8 +403,8 @@ impl View for Viewer {
         let src = self.src(a);
         a.ui.row = 1;
         a.ui.put(&a.g, id("the picture"), r(0.0, 0.0, w, h), Act::Tell(1)).mouse_only = true;
-        if !a.ui.keys && a.ui.mouse_in && a.ui.mouse != self.mouse {
-            self.mouse = a.ui.mouse;
+        if !a.ui.keys && a.ui.mouse_in && a.ui.mouse() != self.mouse {
+            self.mouse = a.ui.mouse();
             self.stirred = a.t;
         }
         let room = r(60.0 * k, 46.0 * k, w - 120.0 * k, h - 46.0 * k - 92.0 * a.u.max(0.8 * a.dpi));
@@ -467,7 +467,7 @@ impl View for Viewer {
             Mode::Read(x, y) => self.draw_words(a, (x, y)),
             Mode::Pick(x, y) => {
                 if !a.ui.keys && a.ui.mouse_in {
-                    self.mode = Mode::Pick(a.ui.mouse.0, a.ui.mouse.1);
+                    self.mode = Mode::Pick(a.ui.mouse().0, a.ui.mouse().1);
                 }
                 let over = !a.ui.keys && a.ui.under(x, y).is_some_and(|s| s.id != id("the picture"));
                 if self.have_pixels(a)
@@ -493,7 +493,7 @@ impl View for Viewer {
         if self.moved {
             return;
         }
-        let at = (!a.ui.keys).then_some(a.ui.mouse);
+        let at = (!a.ui.keys).then_some(a.ui.mouse());
         if let Mode::Pick(x, y) = self.mode {
             let (x, y) = at.unwrap_or((x, y));
             return self.pick(a, x, y);
@@ -598,8 +598,11 @@ impl View for Viewer {
         if self.zoom == 1.0 && dx.abs() > dy.abs() {
             return self.go(a, dx.signum() as i32);
         }
-        let at = a.ui.mouse;
+        let at = a.ui.mouse();
         self.zoom_by(a, (-dy * 0.22).exp(), Some(at));
+    }
+    fn mouse_passes(&self) -> bool {
+        false
     }
     fn mouse(&mut self, a: &mut App, m: Mouse) -> bool {
         match m {
@@ -835,6 +838,9 @@ impl View for Crop {
             a.sound(Sound::End);
         }
         true
+    }
+    fn mouse_passes(&self) -> bool {
+        false
     }
     fn mouse(&mut self, a: &mut App, m: Mouse) -> bool {
         match m {

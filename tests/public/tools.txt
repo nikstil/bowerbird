@@ -1,0 +1,19 @@
+# Tools that stand on their own.
+home
+wait 3
+open Kerning game
+settle
+expect view kerning
+shot shots/kerning.png
+key Esc
+settle
+open Privacy
+settle
+expect view privacy
+shot shots/privacy.png
+key Esc
+settle
+open Report a problem
+settle
+expect view report
+key Esc

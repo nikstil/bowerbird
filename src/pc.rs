@@ -15,6 +15,41 @@ use windows::Win32::{
 };
 use windows::core::*;
 
+/// Puts a window exactly into an area of the screen, as far as its own smallest size allows. False if it can't be moved,
+/// which is so for programs running as administrator.
+pub fn place_window(window: isize, area: [i32; 4]) -> bool {
+    unsafe {
+        let h = HWND(window as *mut _);
+        if !IsWindow(Some(h)).as_bool() || IsHungAppWindow(h).as_bool() {
+            return false;
+        }
+        if IsIconic(h).as_bool() || IsZoomed(h).as_bool() {
+            let _ = ShowWindow(h, SW_RESTORE);
+        }
+        // A window has an invisible edge to pull it by, which shouldn't count.
+        let (mut whole, mut seen) = (RECT::default(), RECT::default());
+        if GetWindowRect(h, &mut whole).is_err() {
+            return false;
+        }
+        if DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &mut seen as *mut _ as _, 16).is_err() || seen.right <= seen.left {
+            seen = whole;
+        }
+        // (A window that isn't shown reports no sensible edge.)
+        let edge = |a: i32| a.clamp(0, 24);
+        let (l, t, r, b) =
+            (edge(seen.left - whole.left), edge(seen.top - whole.top), edge(whole.right - seen.right), edge(whole.bottom - seen.bottom));
+        let [x, y, w, hh] = area;
+        let go = || SetWindowPos(h, Some(HWND_TOP), x - l, y - t, w + l + r, hh + t + b, SWP_NOACTIVATE).is_ok();
+        // Twice, because moving to a screen with another scale resizes it once by itself.
+        go() && go()
+    }
+}
+/// The two halves of an area.
+pub fn halves(area: [i32; 4]) -> [[i32; 4]; 2] {
+    let [x, y, w, h] = area;
+    [[x, y, w / 2, h], [x + w / 2, y, w - w / 2, h]]
+}
+
 /// What a window shows, also when others are in front of it. At most so many pixels wide.
 pub fn picture_of(window: isize, most: i32) -> Option<Px> {
     unsafe {
@@ -123,7 +158,7 @@ impl Default for Pretend {
         Pretend {
             level: 0.5,
             mute: false,
-            programs: vec![loud(11, "Firefox", 1.0, 0.4), loud(12, "Spotify", 0.8, 0.0), loud(13, "Megabonk", 0.6, 0.0)],
+            programs: vec![loud(11, "Firefox", 1.0, 0.4), loud(12, "Spotify", 0.8, 0.0), loud(13, "Lantern Run", 0.6, 0.0)],
             windows: vec![
                 open(21, "Room.blend - Blender 4.5", "Blender"),
                 open(22, "Poster.psd @ 66.7% (RGB/8)", "Photoshop"),
@@ -387,6 +422,20 @@ impl Os {
         }
         l
     }
+    /// Two programs next to each other, on the screen the pointer is on.
+    pub fn side_by_side(&mut self, left: isize, right: isize) -> bool {
+        self.log.push(format!("side by side {left} {right}"));
+        if !self.real {
+            return true;
+        }
+        let [a, b] = halves(self.screen().free);
+        let ok = place_window(right, b) & place_window(left, a);
+        unsafe {
+            let _ = SetForegroundWindow(HWND(right as _));
+            let _ = SetForegroundWindow(HWND(left as _));
+        }
+        ok
+    }
     pub fn switch_to(&mut self, window: isize) {
         self.log.push(format!("switch to {window}"));
         if !self.real {
@@ -399,6 +448,20 @@ impl Os {
             }
             let _ = SetForegroundWindow(h);
         }
+    }
+    /// Keeps a window above the others, or lets it go again.
+    pub fn keep_on_top(&mut self, window: isize, on: bool) -> bool {
+        self.log.push(format!("on top {window} {on}"));
+        if !self.real {
+            return true;
+        }
+        unsafe {
+            let to = if on { HWND_TOPMOST } else { HWND_NOTOPMOST };
+            SetWindowPos(HWND(window as _), Some(to), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS).is_ok()
+        }
+    }
+    pub fn is_on_top(&self, window: isize) -> bool {
+        self.real && unsafe { GetWindowLongPtrW(HWND(window as _), GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0 }
     }
     pub fn close_window(&mut self, window: isize) {
         self.log.push(format!("close {window}"));
@@ -540,5 +603,41 @@ impl Os {
             let mut b = [0u16; 8];
             GetLocaleInfoEx(PCWSTR::null(), LOCALE_SDECIMAL, Some(&mut b)) > 0 && b[0] == b',' as u16
         })
+    }
+}
+
+#[cfg(test)]
+mod split_tests {
+    use super::*;
+    #[test]
+    fn a_hidden_window_is_put_in_half_an_area() {
+        assert_eq!(halves([0, 0, 2561, 1392]), [[0, 0, 1280, 1392], [1280, 0, 1281, 1392]]);
+        unsafe {
+            let h =
+                CreateWindowExW(Default::default(), w!("STATIC"), w!("test"), WS_OVERLAPPEDWINDOW, 0, 0, 300, 200, None, None, None, None)
+                    .unwrap();
+            assert!(place_window(h.0 as isize, [100, 50, 800, 600]));
+            let mut r = RECT::default();
+            GetWindowRect(h, &mut r).unwrap();
+            // Within the invisible edge it may or may not have, and still never shown.
+            assert!((r.left - 100).abs() <= 24 && (r.top - 50).abs() <= 24, "{r:?}");
+            assert!((r.right - r.left - 800).abs() <= 48 && (r.bottom - r.top - 600).abs() <= 48, "{r:?}");
+            assert!(!IsWindowVisible(h).as_bool());
+            let _ = DestroyWindow(h);
+        }
+    }
+}
+
+/// Stops a program this app itself started, such as a render.
+pub fn end_process(pid: u32) {
+    use windows::Win32::{
+        Foundation::CloseHandle,
+        System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess},
+    };
+    unsafe {
+        if let Ok(p) = OpenProcess(PROCESS_TERMINATE, false, pid) {
+            let _ = TerminateProcess(p, 1);
+            let _ = CloseHandle(p);
+        }
     }
 }

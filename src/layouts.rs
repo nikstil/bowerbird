@@ -47,6 +47,7 @@ impl App {
             "page" => match x.name.as_str() {
                 "gemini" => self.open_gemini(),
                 crate::browser::BROWSER => self.open_browser(),
+                id if crate::browser::is_browser(id) => self.open_browser(),
                 id => {
                     let thing = self.things.find(id).cloned().unwrap_or_else(|| {
                         let own = Own { target: x.about.clone(), title: x.title.clone(), kind: "site".into(), ..Default::default() };

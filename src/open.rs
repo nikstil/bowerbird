@@ -163,8 +163,12 @@ impl App {
         }
         self.open_outside(&full.to_string_lossy());
     }
-    /// PDFs open right here.
+    /// PDFs open right here, in the reader that remembers your page.
     pub fn open_pdf(&mut self, path: &str) {
+        self.open_reader(Some(path.to_string()));
+    }
+    /// The other viewer, which can search and select the text.
+    pub fn open_pdf_in_viewer(&mut self, path: &str) {
         let path = path.replace('/', "\\");
         let t = crate::things::thing(format!("pdf:{path}"), stem(&path.replace('\\', "/")).to_string(), Of::File, path);
         self.open_web(&Rc::new(t), None);
@@ -239,7 +243,7 @@ impl App {
         }
         let k = self.px();
         if !below && !self.ui.keys && self.ui.mouse_in {
-            return r(self.ui.mouse.0, self.ui.mouse.1 - 8.0 * k, 1.0, 1.0);
+            return r(self.ui.mouse().0, self.ui.mouse().1 - 8.0 * k, 1.0, 1.0);
         }
         self.ui.spot(self.ui.focus).map(|s| s.r).filter(|b| b.x >= 0.0).unwrap_or(r(
             self.left_of_window() - 44.0 * k,
@@ -973,6 +977,9 @@ impl App {
             }
             self.drafts.insert("quick".into(), vec![t]);
             return self.quick_note();
+        }
+        if l.len() == 1 && l[0].to_lowercase().ends_with(".bowerpack") {
+            return self.open_pack(&l[0]);
         }
         if l.iter().all(|p| crate::player::is_song(p)) && !l[0].starts_with("text:") {
             return self.play_files(&l);

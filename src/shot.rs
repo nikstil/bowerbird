@@ -301,7 +301,7 @@ impl Run<'_> {
                 self.frame(0.016);
             }
             "pull" => {
-                let (x, y) = self.a.ui.mouse;
+                let (x, y) = self.a.ui.mouse();
                 for i in 1..=12 {
                     let k = i as f32 / 12.0;
                     self.a.event(Event::Move(x + (nums[0] - x) * k, y + (nums[1] - y) * k));
@@ -310,7 +310,7 @@ impl Run<'_> {
             }
             "let" => {
                 self.wait(0.15);
-                let (x, y) = self.a.ui.mouse;
+                let (x, y) = self.a.ui.mouse();
                 self.a.event(Event::Release(x, y));
                 self.frame(0.016);
             }
@@ -386,11 +386,66 @@ impl Run<'_> {
                 self.wait(0.3);
             }
             "drop" => {
-                let (x, y) = self.a.ui.mouse;
+                let (x, y) = self.a.ui.mouse();
                 self.a.event(Event::Drop(whole(rest), x, y));
                 self.wait(0.1);
             }
             "answer" => self.a.os.answer = whole(rest),
+            // from the press to the first picture of the page on the screen, and the slowest of the next ten
+            "opening" => {
+                let _ = self.a.g.flush();
+                let s = Instant::now();
+                self.a.open_tool(rest);
+                self.frame(1.0 / 180.0);
+                let _ = self.a.g.flush();
+                let first = s.elapsed().as_secs_f64() * 1000.0;
+                let mut next: f64 = 0.0;
+                for _ in 0..10 {
+                    let s = Instant::now();
+                    self.frame(1.0 / 180.0);
+                    let _ = self.a.g.flush();
+                    next = next.max(s.elapsed().as_secs_f64() * 1000.0);
+                }
+                println!("opening {rest}: {first:.1} ms, then {next:.1} ms");
+            }
+            // the way the real app opens it, with the painting done on the side; then time goes by until it's there
+            "painted" => {
+                self.a.testing = false;
+                let at = Instant::now();
+                self.a.open_tool(rest);
+                self.frame(1.0 / 180.0);
+                let _ = self.a.g.flush();
+                println!("painted {rest}: page after {:.1} ms", at.elapsed().as_secs_f64() * 1000.0);
+                for _ in 0..60 {
+                    std::thread::sleep(std::time::Duration::from_millis(16));
+                    self.frame(1.0 / 60.0);
+                }
+                self.a.testing = true;
+            }
+            "tool" => {
+                self.a.open_tool(rest);
+                self.wait(0.2);
+            }
+            // a game has just been closed, and you're back
+            "play" => {
+                self.a.open_film(rest);
+                self.wait(0.5);
+            }
+            "game" => {
+                let (what, title) = rest.split_once(' ').unwrap();
+                self.a.game_rules(what == "starts", title);
+                self.wait(0.2);
+            }
+            "rules" => {
+                self.a.tend_rules();
+                self.wait(0.2);
+            }
+            "closed" => {
+                self.a.game_ended(rest);
+                self.a.in_front = true;
+                self.a.tend_whereami();
+                self.wait(0.3);
+            }
             // a file from this folder into the notes
             "copy" => {
                 let (from, to) = rest.split_once(' ').unwrap();
@@ -802,6 +857,8 @@ impl Run<'_> {
             }
             "speed" => {
                 let n = nums[0] as usize;
+                // Whatever was drawn before is finished first, so it isn't counted.
+                let _ = self.a.g.flush();
                 let mut all: Vec<f64> = (0..n)
                     .map(|_| {
                         let s = Instant::now();
@@ -810,8 +867,11 @@ impl Run<'_> {
                         s.elapsed().as_secs_f64() * 1000.0
                     })
                     .collect();
+                let first = all[0];
+                let at = (1..n).max_by(|&i, &j| all[i].total_cmp(&all[j])).unwrap_or(0);
+                println!("  first {first:.1} ms, then worst {:.1} ms at frame {at}", all[at]);
                 all.sort_by(|a, b| a.total_cmp(b));
-                println!("speed: middle {:.2} ms, worst {:.2} ms, {} frames", all[n / 2], all[n - 1], n);
+                println!("speed {rest}: middle {:.2} ms, worst {:.2} ms, {} frames", all[n / 2], all[n - 1], n);
             }
             "press" => {
                 let s = Instant::now();
@@ -1387,6 +1447,9 @@ pub struct Script {
     /// "sample 3": where the time goes.
     #[cfg(any(debug_assertions, feature = "measure"))]
     sampler: Option<crate::sampler::Sampler>,
+    /// The same while keys are pressed.
+    #[cfg(any(debug_assertions, feature = "measure"))]
+    probe: Option<crate::sampler::Sampler>,
     /// "threads 5": what each thread does meanwhile.
     who: Option<std::collections::HashMap<u32, u64>>,
     lines: std::collections::VecDeque<(usize, String)>,
@@ -1396,6 +1459,9 @@ pub struct Script {
     on: bool,
     load: Option<(f64, f64, u64)>,
     ticks: f64,
+    chip: Option<Chip>,
+    /// What's measured goes on over several steps.
+    holds: bool,
     to: Option<Which>,
 }
 impl Script {
@@ -1439,15 +1505,44 @@ impl Script {
             s.end();
             self.next = a.t;
         }
-        if let Some((start, used, frames)) = self.load.take() {
+        if self.holds && self.lines.front().is_some_and(|l| l.1 == "cpu-") {
+            self.holds = false;
+            self.lines.pop_front();
+        }
+        if !self.holds
+            && let Some((start, used, frames)) = self.load.take()
+        {
             println!(
                 "  busy: {:.2} % of one core, {:.0} pictures a second",
                 (spent() - used) / (unsafe { std::arch::x86_64::_rdtsc() } as f64 - self.ticks) * 100.0,
                 (a.g.shown.get() - frames) as f64 / (t - start)
             );
+            #[cfg(any(debug_assertions, feature = "measure"))]
+            if let Some(s) = self.probe.take() {
+                s.end();
+            }
+            #[cfg(feature = "measure")]
+            ANSWERS.with_borrow_mut(|l| {
+                l.sort_by(f32::total_cmp);
+                if let Some(m) = l.get(l.len() / 2) {
+                    println!("  from a press to its picture: {:.1} ms in the middle, {:.1} at worst, of {}", m, l[l.len() - 1], l.len());
+                }
+                l.clear();
+            });
+            #[cfg(feature = "measure")]
+            READY.with_borrow_mut(|l| {
+                l.sort_by(f32::total_cmp);
+                if let Some(m) = l.get(l.len() / 2) {
+                    println!("  ready on the chip: {:.1} ms in the middle, 99 % within {:.1}", m, l[l.len() * 99 / 100]);
+                }
+                l.clear();
+            });
             if let Some(was) = self.who.take() {
                 println!("    pictures: {}", a.tally.iter().map(|(k, n)| format!("{n} {k}")).collect::<Vec<_>>().join(", "));
                 by_thread(&was, unsafe { std::arch::x86_64::_rdtsc() } as f64 - self.ticks);
+            }
+            if let Some(c) = &self.chip {
+                println!("  chip: {:.2} % busy, {:.0} MB of its own memory", c.look(), a.g.chip_memory());
             }
         }
         while t >= self.next
@@ -1486,12 +1581,85 @@ impl Script {
                 return false;
             }
             if let Some(s) = l.strip_prefix("threads ") {
-                self.who = Some(thread_times().into_iter().map(|t| (t.0, t.1)).collect());
+                self.who = Some(thread_times().into_iter().map(|t| (t.0, t.1)).chain([my_cycles()]).collect());
                 self.lines.push_front((n, format!("cpu {s}")));
+                continue;
+            }
+            // "use Right Down": presses these keys like a person, three times over, and measures what it costs.
+            if let Some(keys) = l.strip_prefix("use ") {
+                #[cfg(any(debug_assertions, feature = "measure"))]
+                if std::env::var_os("BB_SAMPLE").is_some() {
+                    self.probe = Some(crate::sampler::Sampler::start());
+                }
+                self.lines.push_front((n, "cpu-".into()));
+                for k in keys.split_whitespace().rev().cycle().take(keys.split_whitespace().count() * 3) {
+                    self.lines.push_front((n, format!("tap {k}")));
+                }
+                self.lines.push_front((n, "cpu 0.02".into()));
+                self.who = Some(thread_times().into_iter().map(|t| (t.0, t.1)).chain([my_cycles()]).collect());
+                self.holds = true;
+                continue;
+            }
+            // "point 400 300": the mouse goes there in small steps, the way Windows says it.
+            #[cfg(feature = "measure")]
+            if let Some(s) = l.strip_prefix("point ") {
+                let to: Vec<f32> = s.split_whitespace().map(|n| n.parse().unwrap()).collect();
+                let from = a.ui.mouse_once();
+                for i in 1..=12 {
+                    let k = i as f32 / 12.0;
+                    let (x, y) = ((from.0 + (to[0] - from.0) * k) as i32, (from.1 + (to[1] - from.1) * k) as i32);
+                    self.lines.push_front((n, format!("point_ {x} {y}")));
+                }
+                self.lines.make_contiguous()[..12].reverse();
+                continue;
+            }
+            #[cfg(feature = "measure")]
+            if let Some(s) = l.strip_prefix("point_ ") {
+                let p: Vec<i32> = s.split_whitespace().map(|n| n.parse().unwrap()).collect();
+                unsafe {
+                    use windows::Win32::{Foundation::*, UI::WindowsAndMessaging::PostMessageW};
+                    let _ = PostMessageW(Some(a.os.window), crate::window::SWEEP, WPARAM(0), LPARAM((p[1] << 16 | p[0]) as isize));
+                }
+                self.next = t + 0.012;
+                return false;
+            }
+            // "sweep 3": the mouse goes around in a small circle for three seconds, 250 times a second.
+            if let Some(s) = l.strip_prefix("sweep ") {
+                let many = (s.parse::<f64>().unwrap() * 250.0) as usize;
+                let (x, y) = (a.g.w * 0.62, a.g.h * 0.5);
+                let to = a.os.window.0 as isize;
+                std::thread::spawn(move || {
+                    for i in 0..many {
+                        let w = i as f32 * 0.05;
+                        let (x, y) = ((x + w.cos() * 30.0) as i32, (y + w.sin() * 30.0) as i32);
+                        #[cfg(feature = "measure")]
+                        unsafe {
+                            use windows::Win32::{Foundation::*, UI::WindowsAndMessaging::PostMessageW};
+                            let _ = PostMessageW(Some(HWND(to as _)), crate::window::SWEEP, WPARAM(0), LPARAM((y << 16 | x) as isize));
+                        }
+                        let _ = (x, y, to);
+                        std::thread::sleep(std::time::Duration::from_millis(4));
+                    }
+                });
+                self.lines.push_front((n, format!("threads {s}")));
+                continue;
+            }
+            if let Some(k) = l.strip_prefix("tap ") {
+                #[cfg(feature = "measure")]
+                TAPPED.with(|p| p.set(Some(Instant::now())));
+                crate::window::tell(crate::window::Got::App(Event::Key(key_of(k))));
+                crate::window::tell(crate::window::Got::App(Event::Up));
+                self.next = t + 0.3;
+                return false;
+            }
+            if let Some(what) = l.strip_prefix("now ") {
+                println!("{what}:");
                 continue;
             }
             if let Some(s) = l.strip_prefix("cpu ") {
                 a.tally.clear();
+                let chip = self.chip.get_or_insert_with(Chip::new);
+                chip.look();
                 self.load = Some((t, spent(), a.g.shown.get()));
                 self.ticks = unsafe { std::arch::x86_64::_rdtsc() } as f64;
                 self.next = t + s.parse::<f64>().unwrap();
@@ -1508,6 +1676,59 @@ impl Script {
         false
     }
 }
+#[cfg(feature = "measure")]
+thread_local! {
+    static TAPPED: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+    static ANSWERS: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(vec![]) };
+}
+/// A picture was handed to the screen: the first one after a press is the answer to it.
+#[cfg(feature = "measure")]
+pub fn shown() {
+    if let Some(t) = TAPPED.with(|p| p.take()) {
+        ANSWERS.with_borrow_mut(|l| l.push(t.elapsed().as_secs_f32() * 1000.0));
+    }
+}
+#[cfg(feature = "measure")]
+thread_local! { pub static READY: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(vec![]) }; }
+/// How busy this program kept the graphics chip since the last look, all its parts together, as the Task Manager counts it.
+struct Chip {
+    query: isize,
+    count: isize,
+}
+#[repr(C)]
+struct ChipItem {
+    name: *const u16,
+    status: u32,
+    value: f64,
+}
+windows_core::link!("pdh.dll" "system" fn PdhOpenQueryW(source: *const u16, user: usize, query: *mut isize) -> u32);
+windows_core::link!("pdh.dll" "system" fn PdhAddEnglishCounterW(query: isize, path: *const u16, user: usize, counter: *mut isize) -> u32);
+windows_core::link!("pdh.dll" "system" fn PdhCollectQueryData(query: isize) -> u32);
+windows_core::link!("pdh.dll" "system" fn PdhGetFormattedCounterArrayW(counter: isize, format: u32, size: *mut u32, n: *mut u32, to: *mut ChipItem) -> u32);
+impl Chip {
+    fn new() -> Chip {
+        let path: Vec<u16> = format!("\\GPU Engine(pid_{}_*)\\Utilization Percentage\0", std::process::id()).encode_utf16().collect();
+        let mut c = Chip { query: 0, count: 0 };
+        unsafe {
+            PdhOpenQueryW(std::ptr::null(), 0, &mut c.query);
+            PdhAddEnglishCounterW(c.query, path.as_ptr(), 0, &mut c.count);
+            PdhCollectQueryData(c.query);
+        }
+        c
+    }
+    fn look(&self) -> f64 {
+        unsafe {
+            PdhCollectQueryData(self.query);
+            let (mut size, mut n) = (0u32, 0u32);
+            PdhGetFormattedCounterArrayW(self.count, 0x200 | 0x8000, &mut size, &mut n, std::ptr::null_mut());
+            let mut room = vec![0u64; size as usize / 8 + 1];
+            if size == 0 || PdhGetFormattedCounterArrayW(self.count, 0x200 | 0x8000, &mut size, &mut n, room.as_mut_ptr() as _) != 0 {
+                return 0.0;
+            }
+            std::slice::from_raw_parts(room.as_ptr() as *const ChipItem, n as usize).iter().filter(|i| i.status <= 1).map(|i| i.value).sum()
+        }
+    }
+}
 /// How long this program has kept a processor busy, in ticks of its clock. Windows' own count of seconds is too rough for short bits of work.
 fn spent() -> f64 {
     use windows::Win32::System::Threading::GetCurrentProcess;
@@ -1517,6 +1738,15 @@ fn spent() -> f64 {
         let _ = QueryProcessCycleTime(GetCurrentProcess(), &mut n);
     }
     n as f64
+}
+fn my_cycles() -> (u32, u64) {
+    use windows::Win32::System::Threading::*;
+    windows_core::link!("kernel32.dll" "system" fn QueryThreadCycleTime(of: windows::Win32::Foundation::HANDLE, n: *mut u64) -> i32);
+    let mut n = 0;
+    unsafe {
+        let _ = QueryThreadCycleTime(GetCurrentThread(), &mut n);
+        (GetCurrentThreadId(), n)
+    }
 }
 /// Every thread of this program: its number, how long it was busy, and what it's called or which file it began in.
 fn thread_times() -> Vec<(u32, u64, String)> {
@@ -1570,7 +1800,10 @@ fn thread_times() -> Vec<(u32, u64, String)> {
 /// Who did the work since then, in percent of one core.
 fn by_thread(was: &std::collections::HashMap<u32, u64>, ticks: f64) {
     let mut by: std::collections::BTreeMap<String, (usize, f64)> = Default::default();
+    // (Making the list takes this thread a while itself.)
+    let mine = my_cycles();
     for (id, n, name) in thread_times() {
+        let n = if id == mine.0 { mine.1 } else { n };
         let e = by.entry(name).or_default();
         e.0 += 1;
         e.1 += (n - was.get(&id).copied().unwrap_or(0).min(n)) as f64 / ticks * 100.0;

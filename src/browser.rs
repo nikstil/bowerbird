@@ -64,13 +64,71 @@ document.querySelector('form').addEventListener('submit', e => {{
     )
 }
 
+/// So many pages at once.
+pub const TABS: usize = 6;
+
+pub fn is_browser(id: &str) -> bool {
+    id == BROWSER || id.strip_prefix(BROWSER).is_some_and(|rest| rest.starts_with(':'))
+}
+
 impl App {
+    /// A new page in the Browser.
+    pub fn browser_new(&mut self, at: Option<&str>) {
+        let open = self.web.browser_tabs();
+        if open.len() >= TABS {
+            return self.toasts.problem("That's six pages already. Close one first (Ctrl+W).");
+        }
+        let free = (2..).map(|k| format!("{BROWSER}:{k}")).find(|id| !open.iter().any(|t| t.0 == *id)).unwrap_or_default();
+        let id = if open.iter().any(|t| t.0 == BROWSER) { free } else { BROWSER.to_string() };
+        if !open.is_empty() {
+            self.s.add("tabs");
+        }
+        self.browse(&id, at);
+    }
+    /// Shows an address in the Browser: on a new page, or on the one that's up when there's no room for more.
+    pub fn browser_show(&mut self, url: &str) {
+        if self.web.browser_tabs().len() < TABS {
+            return self.browser_new(Some(url));
+        }
+        let now = self.web.open_id().filter(|id| is_browser(id)).unwrap_or_else(|| BROWSER.into());
+        self.browse(&now, Some(url));
+    }
+    /// The next page along, round to the first.
+    pub fn browser_next(&mut self) {
+        let open = self.web.browser_tabs();
+        let now = self.web.open_id().and_then(|id| open.iter().position(|t| t.0 == id)).unwrap_or(0);
+        if open.len() > 1 {
+            let next = open[(now + 1) % open.len()].0.clone();
+            self.browse(&next, None);
+        }
+    }
+    /// Closes the page on the screen; with the last one, the Browser.
+    pub fn browser_close(&mut self) {
+        let open = self.web.browser_tabs();
+        let Some(i) = self.web.open_id().and_then(|id| open.iter().position(|t| t.0 == id)) else { return };
+        if open.len() == 1 {
+            let n = open[i].1;
+            self.back();
+            self.web.stop(n);
+            return;
+        }
+        let next = open[if i + 1 < open.len() { i + 1 } else { i - 1 }].0.clone();
+        let n = open[i].1;
+        self.browse(&next, None);
+        self.web.stop(n);
+    }
     /// The Browser, where you left it.
     pub fn open_browser(&mut self) {
-        if self.top_view().is_some_and(|v| v.name() == "web") && self.web.open_id().as_deref() == Some(BROWSER) {
+        if self.top_view().is_some_and(|v| v.name() == "web") && self.web.open_id().is_some_and(|id| is_browser(&id)) {
             return;
         }
         self.s.add("browser");
+        // The page of it you were on last, if it's still there.
+        let id = self.web.open_id().filter(|id| is_browser(id)).or_else(|| self.web.browser_tabs().first().map(|t| t.0.clone()));
+        self.browse(id.as_deref().unwrap_or(BROWSER), None);
+    }
+    /// Opens one page of the Browser: a new one begins at the start page, or at an address.
+    pub fn browse(&mut self, tab: &str, at: Option<&str>) {
         let mut sites: Vec<(String, String)> = self
             .things
             .own
@@ -99,10 +157,10 @@ impl App {
             ..Default::default()
         };
         let mut page = crate::things::own_thing(&own, self.now, &self.data);
-        page.id = BROWSER.into();
+        page.id = tab.into();
         page.about = "Browse the internet, without ads".into();
         self.show_main();
-        self.open_web(&Rc::new(page), None);
+        self.open_web(&Rc::new(page), at);
     }
 }
 

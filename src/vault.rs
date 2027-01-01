@@ -155,6 +155,10 @@ pub struct Head {
     pub text: String,
     pub line: usize,
 }
+/// Not ticked yet; "/" is one you've started.
+pub fn open_mark(mark: char) -> bool {
+    mark == ' ' || mark == '/'
+}
 #[derive(Debug, Clone)]
 pub struct Task {
     pub line: usize,
@@ -397,7 +401,7 @@ impl Note {
         self.text.lines()
     }
     pub fn open(&self) -> usize {
-        self.tasks.iter().filter(|t| t.mark == ' ').count()
+        self.tasks.iter().filter(|t| open_mark(t.mark)).count()
     }
     pub fn done(&self) -> usize {
         self.tasks.iter().filter(|t| t.mark == 'x' || t.mark == 'X').count()
@@ -429,7 +433,7 @@ impl Note {
         let mut todos: Vec<Todo> = self
             .tasks
             .iter()
-            .filter(|t| t.mark == ' ')
+            .filter(|t| open_mark(t.mark))
             .map(|t| {
                 let d = due_in(&t.text, now);
                 Todo {
@@ -584,6 +588,8 @@ pub struct Vault {
     pub took: f32,
     /// The folder isn't there right now, like a drive that was pulled out. What was read before stays, and nothing is written.
     pub gone: bool,
+    /// Goes up whenever a note or file changes, so what was worked out from them can be kept until then.
+    pub rev: u64,
 }
 
 fn scan(root: &Path, at: &Path, files: &mut BTreeMap<String, File>, folders: &mut HashSet<String>) {
@@ -693,6 +699,7 @@ impl Vault {
         }
         let same = same && notes.len() == before && changed.len() == new.len();
         (self.files, self.folders, self.notes) = (files, folders, notes);
+        self.rev += 1;
         if same {
             for p in &changed {
                 self.relink(p);
@@ -1387,6 +1394,7 @@ impl Vault {
     }
     /// Makes a new file, with its folders. Fails if it's there already.
     pub fn create(&mut self, path: &str, text: &[u8]) -> io::Result<()> {
+        self.rev += 1;
         use io::Write;
         self.there()?;
         let full = self.full(path);
@@ -1398,6 +1406,7 @@ impl Vault {
         Ok(())
     }
     fn reread(&mut self, path: &str) {
+        self.rev += 1;
         if ext(path) != "md" {
             self.refresh();
             return;
@@ -1426,8 +1435,10 @@ impl Vault {
     pub fn tick(&mut self, todo: &Todo, done: bool) -> io::Result<bool> {
         self.edit(&todo.path, |text| {
             let mut lines: Vec<String> = text.split('\n').map(|l| l.into()).collect();
-            let fits =
-                |l: &String| TASK.captures(l.trim_end_matches('\r')).is_some_and(|c| plain(&c[4]) == todo.text && (&c[2] == " ") == done);
+            let fits = |l: &String| {
+                TASK.captures(l.trim_end_matches('\r'))
+                    .is_some_and(|c| plain(&c[4]) == todo.text && (c[2].chars().next().is_some_and(open_mark)) == done)
+            };
             let at = if lines.get(todo.line).is_some_and(fits) { todo.line } else { lines.iter().position(fits)? }; // it may have moved
             let (from, len) = {
                 let c = TASK.captures(lines[at].trim_end_matches('\r'))?;
@@ -1463,7 +1474,7 @@ impl Vault {
 }
 /// Does a piece of work for many things on several processors at once, and puts the results in the same order. least: how many are worth
 /// another one.
-fn in_parts<T: Sync, U: Send>(all: &[T], least: usize, work: impl Fn(&[T]) -> Vec<U> + Sync) -> Vec<U> {
+pub(crate) fn in_parts<T: Sync, U: Send>(all: &[T], least: usize, work: impl Fn(&[T]) -> Vec<U> + Sync) -> Vec<U> {
     let most = std::thread::available_parallelism().map_or(4, |n| n.get()).min(8);
     let n = (all.len() / least).within(1, most);
     if n == 1 {

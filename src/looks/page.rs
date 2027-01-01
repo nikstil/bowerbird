@@ -70,6 +70,15 @@ pub struct LookStudio {
     /// Which text gets the font you choose. None is all of it.
     text: Option<usize>,
 }
+/// How far text can be made smaller and larger, and its letters closer and further apart.
+const SIZES: (i8, i8) = (-20, 30);
+const APARTS: (i8, i8) = (-4, 16);
+fn size_dial() -> u64 {
+    id("look text size")
+}
+fn apart_dial() -> u64 {
+    id("look text apart")
+}
 fn dial(k: &str) -> u64 {
     id(("look dial", k))
 }
@@ -95,6 +104,25 @@ impl LookStudio {
         a.ui.want = Some(id(("look part", part)));
     }
     fn slid(&mut self, a: &mut App, (key, v): (u64, f32)) {
+        if key == size_dial() || key == apart_dial() {
+            let size = key == size_dial();
+            let (low, high) = if size { SIZES } else { APARTS };
+            let mut n = (f32::from(low) + v * f32::from(high - low)).round() as i8;
+            if n.unsigned_abs() < 2 {
+                n = 0;
+            }
+            let mut s = a.s.style.clone();
+            for (i, cut) in s.cuts.iter_mut().enumerate() {
+                if self.text.is_none_or(|t| t == i) {
+                    *(if size { &mut cut.size } else { &mut cut.apart }) = n;
+                }
+            }
+            if s != a.s.style {
+                a.s.style = s;
+                a.style_changed();
+            }
+            return;
+        }
         let all = DIALS.iter().map(|d| d.0).chain(AIR.iter().map(|p| p.0));
         let Some(k) = all.into_iter().find(|k| dial(k) == key) else { return };
         let n = (v * 100.0).round() as u32;
@@ -208,6 +236,9 @@ impl LookStudio {
         let (d, gap) = (a.m(30.0, 40.0), a.m(9.0, 12.0));
         let fits = (((w + gap) / (d + gap)) as usize).max(4);
         let own = !now.is_empty() && now != "picture" && !ACCENTS.contains(&now.as_str());
+        // The one you mixed last stays on its button, chosen or not.
+        let mine = if own { now.clone() } else { a.s.own_accent.clone() };
+        let mine = rgb(&mine);
         let n = ACCENTS.len() + 2;
         a.ui.row += 1;
         for i in 0..n {
@@ -231,21 +262,30 @@ impl LookStudio {
                     a.g.dot(b.cx(), b.cy(), k * (1.0 - 0.24 * on), [c[0], c[1], c[2], 1.0]);
                 }
                 _ => {
-                    let c = if own && i == ACCENTS.len() + 1 { rgb(&now).unwrap_or([0.3; 3]) } else { [0.0; 3] };
-                    a.g.dot(
-                        b.cx(),
-                        b.cy(),
-                        k * (1.0 - 0.24 * on),
-                        if own && i == ACCENTS.len() + 1 { [c[0], c[1], c[2], 1.0] } else { white(0.16 + 0.1 * hot) },
-                    );
-                    let s = d * 0.4;
+                    let custom = i == ACCENTS.len() + 1;
+                    let c = mine.filter(|_| custom);
+                    let k = k * (1.0 - 0.24 * on);
+                    match c {
+                        Some(c) => a.g.dot(b.cx(), b.cy(), k, [c[0], c[1], c[2], 1.0]),
+                        None => a.g.dot(b.cx(), b.cy(), k, white(0.16 + 0.1 * hot)),
+                    }
+                    // A ring of every colour says that any one can be mixed here.
+                    if custom {
+                        for turn in 0..16 {
+                            let (sin, cos) = (turn as f32 * std::f32::consts::TAU / 16.0).sin_cos();
+                            let hue = crate::wheel::from_hsv(turn as f32 * 22.5, 0.85, 1.0);
+                            a.g.dot(b.cx() + sin * (k - d * 0.07), b.cy() - cos * (k - d * 0.07), d * 0.07, crate::colours::paint_of(hue));
+                        }
+                    }
+                    let s = d * 0.38;
+                    let light = c.is_some_and(|c| c[0] * 0.3 + c[1] * 0.59 + c[2] * 0.11 > 0.6);
                     a.g.icon(
-                        if i == ACCENTS.len() { "image" } else { "pipette" },
+                        if custom { "pipette" } else { "image" },
                         b.cx() - s / 2.0,
                         b.cy() - s / 2.0,
                         s,
                         2.0,
-                        if own && i == ACCENTS.len() + 1 { INK } else { white(1.0) },
+                        if light { INK } else { white(1.0) },
                     );
                 }
             }
@@ -414,9 +454,6 @@ impl LookStudio {
         let fonts = a.s.style.fonts();
         let name = fonts[self.text.unwrap_or(1)].clone();
         let list = if name.is_empty() { vec![300, 400, 500, 600, 700] } else { a.g.weights(&name) };
-        if list.len() < 2 {
-            return 0.0;
-        }
         let cuts = a.s.style.cuts;
         let now = match self.text {
             Some(i) => Some(cuts[i].weight),
@@ -427,6 +464,25 @@ impl LookStudio {
         let mut cy = y + a.small_head("How heavy", (x, y, w));
         a.ui.row += 1;
         cy += a.choices("look weight", x, cy, w, &chips) + 16.0 * u;
+        cy += a.small_head("Size and spacing", (x, cy, w));
+        let cut = cuts[self.text.unwrap_or(1)];
+        for (key, label, n, low, high, ends) in [
+            (size_dial(), "Size", cut.size, SIZES.0, SIZES.1, ("Smaller", "Larger")),
+            (apart_dial(), "Space between letters", cut.apart, APARTS.0, APARTS.1, ("Tight", "Airy")),
+        ] {
+            a.ui.row += 1;
+            let said = if n == 0 { "Normal".into() } else { format!("{n:+}%") };
+            let of = |n: i8| f32::from(n - low) / f32::from(high - low);
+            self.sliders.draw(
+                a,
+                key,
+                (x + 10.0 * u, cy, w - 20.0 * u),
+                Slide { label, said: &said, value: of(n), ends: Some(ends), zero: of(0), ..Default::default() },
+            );
+            let h = slider_height(a, true);
+            self.column.at(key, cy, cy + h);
+            cy += h + 14.0 * u;
+        }
         a.ui.row += 1;
         cy - y
     }
@@ -545,7 +601,8 @@ impl App {
         let to = dir.join(format!("{}.look.json", name.trim()));
         // A picture of your own stays with you: only its place on this computer would be in there.
         let s = if s.back.starts_with("paint ") { s } else { Style { back: String::new(), ..s } };
-        let good = std::fs::create_dir_all(&dir).is_ok() && serde_json::to_string_pretty(&s).is_ok_and(|t| std::fs::write(&to, t).is_ok());
+        let good = std::fs::create_dir_all(&dir).is_ok()
+            && serde_json::to_string_pretty(&s).is_ok_and(|t| crate::base::put_file(&to, t.as_bytes()).is_ok());
         if good {
             self.sound(Sound::Saved);
             self.os.reveal(&to);
@@ -573,26 +630,14 @@ impl App {
         ));
     }
     fn own_accent(&mut self) {
-        let now = self.s.style.accent.clone();
-        self.open(
-            Form::new("own accent", "Your own colour", "Take it")
-                .icon("pipette")
-                .fill("Such as #FFB866", if now.starts_with('#') { &now } else { "" }, 1)
-                .says(|_, f| {
-                    if parse(f.text(0)).is_some() {
-                        String::new()
-                    } else {
-                        "Six letters and digits after a #, as Photoshop and Figma show them.".into()
-                    }
-                })
-                .save(|a, f| {
-                    let c = parse(f.text(0)).ok_or("That isn't a colour yet.")?;
-                    a.s.style.accent = hex(c);
-                    a.style_changed();
-                    a.sound(Sound::Choose);
-                    Ok(())
-                }),
-        );
+        let start = [&self.s.style.accent, &self.s.own_accent].into_iter().find_map(|c| parse(c)).unwrap_or([255, 184, 102]);
+        self.open_picker("Your own colour", start, |a, c| {
+            a.s.style.accent = hex(c);
+            a.s.own_accent = hex(c);
+            a.s.dirty = true;
+            a.style_changed();
+            a.sound(Sound::Choose);
+        });
     }
 }
 impl View for LookStudio {
@@ -738,8 +783,14 @@ impl View for LookStudio {
             }
             _ if n >= WEIGHT => {
                 let which = self.text;
-                let cut = Cut { weight: (n - WEIGHT) as u16, italic: false };
-                set(a, |s| s.set_cut(which, cut));
+                let weight = (n - WEIGHT) as u16;
+                set(a, |s| {
+                    for (i, cut) in s.cuts.iter_mut().enumerate() {
+                        if which.is_none_or(|w| w == i) {
+                            (cut.weight, cut.italic) = (weight, false);
+                        }
+                    }
+                });
                 a.sound(Sound::Choose);
             }
             _ if n >= LETTERS => {
@@ -791,6 +842,9 @@ impl View for LookStudio {
             _ => return false,
         }
         true
+    }
+    fn mouse_passes(&self) -> bool {
+        false
     }
     fn mouse(&mut self, a: &mut App, m: Mouse) -> bool {
         if let Some(v) = self.sliders.mouse(a, m) {

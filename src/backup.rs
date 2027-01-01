@@ -13,14 +13,55 @@ use std::{
 pub struct Backup {
     pub weekly: bool,
     pub last: i64,
+    /// Every day, not every week.
+    pub daily: bool,
+    /// A second folder each backup is copied to, like one on your NAS. Empty: none.
+    pub copy_to: String,
+    /// Copy the work files you changed there too.
+    pub work: bool,
+    pub last_work: i64,
 }
 impl Default for Backup {
     fn default() -> Backup {
-        Backup { weekly: true, last: 0 }
+        Backup { weekly: true, last: 0, daily: false, copy_to: String::new(), work: false, last_work: 0 }
     }
 }
 /// So many are kept of each kind.
 const KEPT: usize = 10;
+
+/// Copies the backup into the second folder, keeping only so many there too.
+fn second_copy(file: &Path, to: &Path, kind: &str) -> io::Result<()> {
+    fs::create_dir_all(to)?;
+    let name = file.file_name().ok_or_else(|| io::Error::other("no name"))?;
+    let part = to.join(name).with_extension("part");
+    fs::copy(file, &part)?;
+    fs::rename(&part, to.join(name))?;
+    tidy(to, kind);
+    Ok(())
+}
+
+/// Copies work files changed after `since` into a folder named for the day. Returns how many.
+fn copy_work(found: &[(PathBuf, std::time::SystemTime)], since: i64, to: &Path, day: &str) -> usize {
+    let after = std::time::UNIX_EPOCH + std::time::Duration::from_secs(since.max(0) as u64);
+    let mut n = 0;
+    for (p, t) in found {
+        if *t <= after || p.starts_with(to) || p.metadata().is_ok_and(|m| m.len() > 2 << 30) {
+            continue;
+        }
+        let Some(name) = p.file_name() else { continue };
+        // Two files of the same name from different folders are kept apart by their folder's name.
+        let dir = to.join("Work").join(day);
+        let mut into = dir.join(name);
+        if into.exists() {
+            let from = p.parent().and_then(Path::file_name).unwrap_or_default().to_string_lossy();
+            into = dir.join(format!("{from} - {}", name.to_string_lossy()));
+        }
+        if fs::create_dir_all(&dir).is_ok() && fs::copy(p, &into).is_ok() {
+            n += 1;
+        }
+    }
+    n
+}
 
 fn crc_table() -> &'static [u32; 256] {
     static T: std::sync::OnceLock<[u32; 256]> = std::sync::OnceLock::new();
@@ -152,6 +193,29 @@ fn tidy(folder: &Path, kind: &str) {
     }
 }
 impl App {
+    pub fn choose_backup_copy(&mut self) {
+        if !self.s.backup.copy_to.is_empty() {
+            let mut o = crate::boxes::Options::new("Second copy", crate::gfx::r(self.ui.mouse().0, self.ui.mouse().1, 1.0, 1.0));
+            o.add("folder", "Choose another folder", |a| {
+                a.s.backup.copy_to.clear();
+                a.choose_backup_copy();
+            });
+            o.add("x", "Stop copying", |a| {
+                a.s.backup.copy_to.clear();
+                a.s.dirty = true;
+                a.renew();
+            });
+            return self.open(o);
+        }
+        let chosen = self.os.choose("Choose a folder on your NAS or another drive", true, &[], false, None);
+        if let Some(f) = chosen.into_iter().next() {
+            self.s.backup.copy_to = f;
+            self.s.dirty = true;
+            self.sound(Sound::Saved);
+            self.renew();
+            self.back_up(false);
+        }
+    }
     fn backups(&self) -> PathBuf {
         self.data.join("backups")
     }
@@ -178,7 +242,8 @@ impl App {
     }
     /// Once a week, only the words: that's quick and small.
     pub fn tend_backup(&mut self) {
-        if self.s.backup.weekly && self.now - self.s.backup.last > 7 * DAY && !self.v.gone && !self.v.notes.is_empty() {
+        let often = if self.s.backup.daily { DAY } else { 7 * DAY };
+        if self.s.backup.weekly && self.now - self.s.backup.last > often && !self.v.gone && !self.v.notes.is_empty() {
             self.s.backup.last = self.now;
             self.s.dirty = true;
             self.back_up(true);
@@ -199,10 +264,27 @@ impl App {
         let (from, file) = (self.v.root.clone(), to.clone());
         let (say, door) = mpsc::channel();
         let wake = self.wake.clone();
+        let copy_to = (!self.s.backup.copy_to.is_empty()).then(|| PathBuf::from(&self.s.backup.copy_to));
+        let work = (self.s.backup.work && copy_to.is_some()).then_some(self.s.backup.last_work);
+        if work.is_some() {
+            self.s.backup.last_work = self.now;
+        }
+        // A test looks for work only where it's told.
+        let folders = if self.os.real { crate::work::folders(&self.v.root) } else { vec![self.v.root.clone()] };
+        let day = format!("{y}-{m:02}-{d:02}");
         std::thread::spawn(move || {
             let done = write(&from, &file, words);
             tidy(&folder, kind);
-            let _ = say.send(done);
+            let mut away = None;
+            if let Some(to) = copy_to {
+                if done.is_ok() && second_copy(&file, &to, kind).is_err() {
+                    away = Some("The second copy couldn't be made. Is your NAS or drive connected?".to_string());
+                }
+                if let Some(since) = work {
+                    copy_work(&crate::work::look(&folders, &[]), since, &to, &day);
+                }
+            }
+            let _ = say.send((done, away));
             wake();
         });
         if !words {
@@ -211,7 +293,14 @@ impl App {
         self.busy_with.push(Box::new(move |a| {
             match door.try_recv() {
                 Err(mpsc::TryRecvError::Empty) => return true,
-                Ok(Ok((n, size))) => {
+                Ok((done, Some(away))) => {
+                    a.toasts.problem(away);
+                    if done.is_ok() {
+                        a.s.backup.last = a.now;
+                        a.s.dirty = true;
+                    }
+                }
+                Ok((Ok((n, size)), None)) => {
                     a.s.backup.last = a.now;
                     a.s.dirty = true;
                     if !words {
@@ -226,7 +315,7 @@ impl App {
                         a.log.push(format!("backup of {n} notes"));
                     }
                 }
-                Ok(Err(e)) => a.toasts.problem(format!("Couldn't make a backup: {}.", crate::change::why(&e))),
+                Ok((Err(e), None)) => a.toasts.problem(format!("Couldn't make a backup: {}.", crate::change::why(&e))),
                 Err(_) => a.toasts.problem("Couldn't make a backup."),
             }
             false

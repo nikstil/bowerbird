@@ -227,7 +227,11 @@ pub struct Ui {
     /// Keys or a controller are being used, not the mouse.
     pub keys: bool,
     pub want: Option<u64>,
-    pub mouse: (f32, f32),
+    mouse: (f32, f32),
+    /// Whether the picture that's being made depends on where exactly the mouse is, and whether the last one did. If not, and nothing else
+    /// is under it, a mouse that moves needs no new picture.
+    minds: std::cell::Cell<bool>,
+    pub minded: bool,
     pub mouse_in: bool,
     /// Whether Ctrl and Shift were down when the mouse last did something, and whether it's the middle button.
     pub mods: (bool, bool),
@@ -283,9 +287,11 @@ impl Ui {
         self.off = false;
         self.next.clear();
         self.next_boxes.clear();
+        self.minds.set(false);
         self.over = if self.mouse_in && !self.keys { self.under(self.mouse.0, self.mouse.1).map_or(0, |s| s.id) } else { 0 };
     }
     pub fn end(&mut self) {
+        self.minded = self.minds.get();
         std::mem::swap(&mut self.spots, &mut self.next);
         std::mem::swap(&mut self.boxes, &mut self.next_boxes);
         if self.hold {
@@ -326,6 +332,18 @@ impl Ui {
         }
     }
     /// The button at a place, the uppermost one if there are more.
+    /// Where the mouse is. Whoever asks while drawing gets a new picture each time it moves.
+    pub fn mouse(&self) -> (f32, f32) {
+        self.minds.set(true);
+        self.mouse
+    }
+    /// The same for something that looks no different when the mouse moves on.
+    pub fn mouse_once(&self) -> (f32, f32) {
+        self.mouse
+    }
+    pub fn mouse_to(&mut self, at: (f32, f32)) {
+        self.mouse = at;
+    }
     pub fn under(&self, x: f32, y: f32) -> Option<&Spot> {
         let top = self.top;
         self.spots.iter().rev().find(|s| s.layer == top && s.r.has(x, y) && s.seen.is_none_or(|c| c.has(x, y)))

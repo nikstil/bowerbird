@@ -118,6 +118,19 @@ pub fn psd_picture(path: &Path) -> Option<Vec<u8>> {
     None
 }
 
+/// Where your work is looked for.
+pub fn folders(vault: &Path) -> Vec<PathBuf> {
+    let mut all = vec![];
+    if let Some(home) = std::env::var_os("USERPROFILE").map(PathBuf::from) {
+        for f in ["Desktop", "Documents", "Pictures", "Downloads", "SynologyDrive"] {
+            all.push(home.join(f));
+            all.push(home.join("OneDrive").join(f));
+        }
+    }
+    all.push(vault.to_path_buf());
+    all
+}
+
 /// Looks for work, and gets each one's picture. The pictures out of Photoshop files are kept in `cache`.
 fn gather(folders: Vec<PathBuf>, also: Vec<PathBuf>, cache: PathBuf, local: i64) -> Vec<Work> {
     look(&folders, &also)
@@ -167,13 +180,7 @@ impl WorkPage {
             self.list = gather(folders, also, cache, local);
             return;
         }
-        if let Some(home) = std::env::var_os("USERPROFILE").map(PathBuf::from) {
-            for f in ["Desktop", "Documents", "Pictures", "Downloads", "SynologyDrive"] {
-                folders.push(home.join(f));
-                folders.push(home.join("OneDrive").join(f));
-            }
-        }
-        folders.push(a.v.root.clone());
+        folders.extend(crate::work::folders(&a.v.root));
         let (send, get) = mpsc::channel();
         std::thread::spawn(move || {
             let _ = send.send(gather(folders, blender_recent(), cache, local));

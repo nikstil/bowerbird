@@ -522,11 +522,9 @@ impl Bench {
         l
     }
     /// Saves all sounds as they are now under a name. Returns the file.
-    pub fn save_set(&mut self, name: &str) -> std::io::Result<PathBuf> {
-        let clean: String = name.chars().filter(|c| !r#"\/:*?"<>|"#.contains(*c) && !c.is_control()).collect();
-        let clean = clean.trim().trim_end_matches('.').to_string();
-        let clean = if clean.is_empty() { "My sounds".to_string() } else { clean };
-        let mut s = self.bundle(&clean);
+    /// The sounds as they are now, with any sound files of yours inside, so it works on another computer.
+    pub fn portable(&self, name: &str) -> Set {
+        let mut s = self.bundle(name);
         // Sounds that lie in your notes go along too, or the set would be silent somewhere else.
         for i in self.own.keys() {
             s.sounds.entry(SOUNDS[*i].1.name.into()).or_insert_with(|| self.base(*i));
@@ -548,6 +546,13 @@ impl Bench {
                 *from = format!("file:{name}");
             }
         }
+        s
+    }
+    pub fn save_set(&mut self, name: &str) -> std::io::Result<PathBuf> {
+        let clean: String = name.chars().filter(|c| !r#"\/:*?"<>|"#.contains(*c) && !c.is_control()).collect();
+        let clean = clean.trim().trim_end_matches('.').to_string();
+        let clean = if clean.is_empty() { "My sounds".to_string() } else { clean };
+        let s = self.portable(&clean);
         let p = self.sets_folder().join(format!("{clean}.json"));
         write(&p, &serde_json::to_vec_pretty(&s)?)?;
         self.set = clean;

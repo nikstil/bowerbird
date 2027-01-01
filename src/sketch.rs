@@ -106,11 +106,7 @@ impl SketchPage {
     /// Kept while you work, so nothing is lost if you leave.
     fn keep(&self, a: &mut App) {
         let file = a.data.join("sketch.json");
-        let done = serde_json::to_vec(&self.marks).map_err(std::io::Error::other).and_then(|b| {
-            fs::create_dir_all(&a.data)?;
-            fs::write(&file, b)
-        });
-        if let Err(e) = done {
+        if let Err(e) = crate::base::keep_in(&file, &self.marks) {
             a.toasts.problem(format!("The drawing couldn't be kept: {e}"));
         }
     }
@@ -276,6 +272,9 @@ impl View for SketchPage {
             self.ink = n as usize % INKS.len();
         }
         a.sound(Sound::Tick);
+    }
+    fn mouse_passes(&self) -> bool {
+        false
     }
     fn mouse(&mut self, a: &mut App, m: Mouse) -> bool {
         let sh = self.sheet;

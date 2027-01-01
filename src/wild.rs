@@ -422,6 +422,11 @@ pub fn go(a: &mut App, t: &mut f64, size: &mut (u32, u32), data: &std::path::Pat
     }));
     let mut w = Wild { q: Rand::new(seed.wrapping_mul(2654435761)), bad: 0, slow: vec![] };
     for i in 1..=count {
+        // A screen would never ask for the next picture before the chip is done with the last few. Here nothing waits for it, and then
+        // pictures pile up by the thousand.
+        if i % 8 == 0 {
+            a.g.catch_up();
+        }
         let was = a.top_view().map_or("home", |v| v.name());
         let s = Instant::now();
         w.one(a, size);

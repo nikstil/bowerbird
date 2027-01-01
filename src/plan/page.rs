@@ -464,8 +464,8 @@ impl PlanPage {
             self.show(from, to);
         }
         // Close to the edge, the hours come along with what you hold.
-        if self.grab.as_ref().is_some_and(|g| g.moved) && b.grow(4.0).has(a.ui.mouse.0, a.ui.mouse.1) {
-            let y = a.ui.mouse.1;
+        if self.grab.as_ref().is_some_and(|g| g.moved) && b.grow(4.0).has(a.ui.mouse().0, a.ui.mouse().1) {
+            let y = a.ui.mouse().1;
             let near = 46.0 * u;
             let by = if y < b.y + near {
                 -(b.y + near - y) / near
@@ -477,7 +477,7 @@ impl PlanPage {
             if by != 0.0 {
                 self.hours.by(by * 640.0 * u * a.ui.dt);
                 a.ui.moving = true;
-                let (x, y) = a.ui.mouse;
+                let (x, y) = a.ui.mouse();
                 self.hold(a, x, y);
             }
         }
@@ -924,7 +924,7 @@ impl View for PlanPage {
             .unwrap_or_default();
             let size = a.m(13.5, 17.0);
             let t = a.g.words(&title, font(size).weight(600), 300.0 * u);
-            let (x, y) = a.ui.mouse;
+            let (x, y) = a.ui.mouse();
             let q = r(x + 14.0 * u, y + 10.0 * u, t.w + 36.0 * u, size * 2.5);
             a.g.shadow(q.moved(0.0, 8.0 * u), 24.0 * u, 0.6);
             a.g.glass(q, 12.0 * u, PANEL, 0.3);
@@ -1069,11 +1069,14 @@ impl View for PlanPage {
         true
     }
     fn wheel(&mut self, a: &mut App, _dx: f32, dy: f32) {
-        if self.list.w > 0.0 && a.ui.mouse.0 < self.list.right() + 10.0 * a.u {
+        if self.list.w > 0.0 && a.ui.mouse().0 < self.list.right() + 10.0 * a.u {
             self.left.wheel(a, dy);
         } else {
             self.hours.by(dy * 110.0 * a.u);
         }
+    }
+    fn mouse_passes(&self) -> bool {
+        false
     }
     fn mouse(&mut self, a: &mut App, m: Mouse) -> bool {
         match m {

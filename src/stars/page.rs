@@ -2,8 +2,8 @@
 use super::{chart::*, loose::*, place::*, *};
 use crate::base::{Within, offset};
 use crate::typing::{Done, Writes};
+use std::f32::consts::PI;
 use std::sync::mpsc::{Receiver, channel};
-use std::{borrow::Cow, f32::consts::PI, fmt::Write as _};
 
 const FIND: u32 = 1;
 const CONNECT: u32 = 2;
@@ -22,8 +22,6 @@ const STAR: u32 = 1000;
 const NEAR: (f32, f32) = (1.15, 1.75);
 /// How close it flies to a star.
 const CLOSE: f32 = 2.05;
-/// With more links than this they're drawn one by one, straight.
-const KEPT_LINES: usize = 1500;
 
 fn blend_to(a: f32, b: f32, k: f32) -> f32 {
     a + (b - a) * k
@@ -86,7 +84,6 @@ pub struct SkyPage {
     over: Option<usize>,
     /// Grows with every new set of places, so the drawing of the links is made anew.
     /// Which drawing of the links is kept.
-    drawn: u64,
     /// Where each star is now, where it was before it moved, and where it goes. The third number is how much of it is there.
     at: Vec<[f32; 3]>,
     was: Vec<[f32; 3]>,
@@ -106,6 +103,8 @@ pub struct SkyPage {
     slow: bool,
     /// Where the stars are on the screen, and how large.
     on_screen: Vec<(f32, f32, f32)>,
+    /// Its links and smallest dots in this picture. Kept, so the room for them is only found once.
+    threads: Vec<Thread>,
     on: usize,
     /// You chose a star, so what it is stands beside the sky.
     chosen: bool,
@@ -201,13 +200,6 @@ impl SkyPage {
             self.groups = p.groups;
             self.halves = p.halves;
             self.free = p.free;
-            let places: Vec<(i32, i32)> = self.home.iter().map(|p| (p.0 as i32, p.1 as i32)).collect();
-            let drawn = id(("sky links", &self.sky.lines, places));
-            if drawn != self.drawn {
-                a.g.unetch(id((self.drawn, false)));
-                a.g.unetch(id((self.drawn, true)));
-                self.drawn = drawn;
-            }
             // Each note remembers its place.
             let at: std::collections::BTreeMap<String, u16> = self.sky.stars.iter().map(name).zip(p.place).collect();
             if at != a.s.sky.at {
@@ -855,20 +847,6 @@ impl SkyPage {
         self.chosen = false;
         self.fly((p.0, p.1), (self.area.h * 0.40 / p.2.max(1.0) / a.u).ln().within(lo, hi));
     }
-    /// The links as one drawing, in the units of the sky. hubs: those of the notes about a whole section.
-    fn links_drawn(&self, hubs: bool) -> String {
-        let mut s = String::new();
-        for (i, j) in &self.sky.lines {
-            let (a, b) = (&self.sky.stars[*i], &self.sky.stars[*j]);
-            if a.ghost() || b.ghost() || (a.hub || b.hub) != hubs {
-                continue;
-            }
-            if let Some((f, m, t)) = bent(self.home[*i], self.home[*j], 52.0, (14.0, 14.0)) {
-                let _ = write!(s, "M{:.1} {:.1}Q{:.1} {:.1} {:.1} {:.1}", f.0, f.1, m.0, m.1, t.0, t.1);
-            }
-        }
-        s
-    }
     fn draw_sky(&mut self, a: &mut App) {
         let (u, w, h, p) = (a.u, a.g.w, a.g.h, a.px());
         let sky = self.sky.clone();
@@ -882,10 +860,10 @@ impl SkyPage {
             && a.ui.mouse_in
             && a.top_view_is_drawn()
             && self.doing.is_none()
-            && !self.panel.has(a.ui.mouse.0, a.ui.mouse.1)
+            && !self.panel.has(a.ui.mouse().0, a.ui.mouse().1)
             && self.connect.is_none()
         {
-            let (mx, my) = a.ui.mouse;
+            let (mx, my) = a.ui.mouse();
             if a.ui.under(mx, my).is_none_or(|s| s.id == id("sky star")) {
                 let far = |p: &(f32, f32, f32)| (p.0 - mx).hypot(p.1 - my) - p.2;
                 self.hover = (0..self.on_screen.len())
@@ -921,7 +899,11 @@ impl SkyPage {
             .filter(|g| sky.groups[*g].figure.is_some());
         // At the head and at the keys below, everything fades away.
         let (top, foot) = (self.area.y, self.area.bottom());
-        a.g.soft_clip(r(0.0, top - 40.0 * u, w, foot - top + 68.0 * u), [0.0, 34.0 * u, 0.0, 22.0 * u]);
+        let (all, soft) = (r(0.0, top - 40.0 * u, w, foot - top + 68.0 * u), [0.0, 34.0 * u, 0.0, 22.0 * u]);
+        a.g.soft_clip(all, soft);
+        // The links and the smallest dots: so many that they're drawn together.
+        let mut threads = std::mem::take(&mut self.threads);
+        threads.clear();
         // What's behind: the hemispheres with their figures.
         if whole > 0.01 && self.born > 0.0 {
             let mark = shine.filter(|i| !sky.stars[*i].ghost()).and_then(|i| {
@@ -943,7 +925,7 @@ impl SkyPage {
                 marks: &self.marks,
                 mark,
             };
-            chart.draw(a);
+            chart.draw(a, &mut threads);
         }
         if web > 0.01
             && let Some(i) = self.web.filter(|i| *i < self.on_screen.len())
@@ -955,53 +937,31 @@ impl SkyPage {
                 }
             }
         }
-        // The links. While nothing moves they're one drawing that's kept, however many there are.
-        // The more there are, the fainter each one, or they'd cover the sky.
+        // The links. The more there are, the fainter each one, or they'd cover the sky.
         let thin = (sky.lines.len() as f32 / 300.0).within(1.0, 24.0).sqrt();
         let quiet = 0.46 / thin * (1.0 - 0.55 * lit);
-        let still = self.web.is_none() && a.t - self.since >= self.long as f64 && self.linked.is_none() && self.placed.is_none();
-        // Very close up, or with thousands of links, such a drawing would take far more memory than it saves work.
-        let kept = still && sky.lines.len() <= KEPT_LINES && self.halves.iter().all(|half| half.2 * s < h * 1.6);
-        if !kept {
-            a.g.unetch(id((self.drawn, false)));
-            a.g.unetch(id((self.drawn, true)));
-        }
-        if kept {
-            let at = (c.0 - self.mid.0 * s, c.1 - self.mid.1 * s);
-            let ready = a.g.etch(id((self.drawn, false)), || Cow::Owned(self.links_drawn(false)), at, s, Some(0.9 * p), with(GOLD, quiet))
-                & a.g.etch(id((self.drawn, true)), || Cow::Owned(self.links_drawn(true)), at, s, Some(0.8 * p), with(GOLD, quiet * 0.42));
-            if !ready {
-                a.ui.moving = true;
-            }
-        }
-        let short = 3.0 * p;
-        let mut curves = if sky.lines.len() <= KEPT_LINES { 160 } else { 0 };
+        let view = r(0.0, 0.0, w, h);
+        // Thousands of links blur into a haze, so there they're straight, and the tiniest aren't drawn at all.
+        let haze = sky.lines.len() > 1500;
         for (i, j) in &sky.lines {
-            let ghost = sky.stars[*i].ghost() || sky.stars[*j].ghost();
             let there = self.at[*i][2].min(self.at[*j][2]);
-            if kept && !ghost || there < 0.02 || shine == Some(*i) || shine == Some(*j) {
+            if there < 0.02 || shine == Some(*i) || shine == Some(*j) {
                 continue;
             }
             let (m, n) = (self.on_screen[*i], self.on_screen[*j]);
-            if m.0.max(n.0) < 0.0
-                || m.0.min(n.0) > w
-                || m.1.max(n.1) < 0.0
-                || m.1.min(n.1) > h
-                || (m.0 - n.0).abs() + (m.1 - n.1).abs() < short
-            {
-                continue;
-            }
-            let k = quiet * there * if sky.stars[*i].hub || sky.stars[*j].hub { 0.42 } else { 1.0 };
-            if ghost {
-                dashes(a, m, n, 1.0, 1.0 * p, with(IVORY, k));
-            } else if let Some((f, mid, t)) =
-                bent((m.0, m.1), (n.0, n.1), 26.0 * u * z.max(1.0), (0.0, 0.0)).filter(|_| still && curves > 0)
-            {
-                curves -= 1;
-                let two = |e: (f32, f32)| (e.0 + (mid.0 - e.0) * 2.0 / 3.0, e.1 + (mid.1 - e.1) * 2.0 / 3.0);
-                a.g.curve(f, two(f), two(t), t, 0.9 * p, with(GOLD, k));
-            } else {
-                a.g.thread(m.0, m.1, n.0, n.1, 0.9 * p, with(GOLD, k));
+            let hub = sky.stars[*i].hub || sky.stars[*j].hub;
+            let k = quiet * there * if hub { 0.42 } else { 1.0 };
+            if sky.stars[*i].ghost() || sky.stars[*j].ghost() {
+                if m.0.max(n.0) >= 0.0 && m.0.min(n.0) <= w && m.1.max(n.1) >= 0.0 && m.1.min(n.1) <= h {
+                    dashes(a, m, n, 1.0, 1.0 * p, with(IVORY, k));
+                }
+            } else if haze {
+                let off = m.0.max(n.0) < 0.0 || m.0.min(n.0) > w || m.1.max(n.1) < 0.0 || m.1.min(n.1) > h;
+                if !off && (m.0 - n.0).abs() + (m.1 - n.1).abs() > 12.0 * p {
+                    threads.push(Thread::line((m.0, m.1), (n.0, n.1), 0.9 * p, with(GOLD, k)));
+                }
+            } else if let Some(c) = bent((m.0, m.1), (n.0, n.1), 52.0 * s, (14.0 * s, 14.0 * s)) {
+                weave(&mut threads, c, view, if hub { 0.8 * p } else { 0.9 * p }, with(GOLD, k));
             }
         }
         // Those of the star you're on grow out of it.
@@ -1018,22 +978,61 @@ impl SkyPage {
                 if many {
                     let n = (blend_to(m.0, n.0, k), blend_to(m.1, n.1, k));
                     let each = 0.32 / (sky.stars[i].near.len() as f32 / 48.0).sqrt();
-                    a.g.thread(m.0, m.1, n.0, n.1, 1.0 * p, with(GOLD, each.max(0.05) * there));
+                    threads.push(Thread::line((m.0, m.1), (n.0, n.1), 1.0 * p, with(GOLD, each.max(0.05) * there)));
                 } else if let Some((f, mid, t)) = bent((m.0, m.1), (n.0, n.1), 26.0 * u, (m.2 + 3.0 * p, n.2 + 3.0 * p)) {
                     // The first part of the curve, as far as it has grown.
                     let lerp = |a: (f32, f32), b: (f32, f32)| (blend_to(a.0, b.0, k), blend_to(a.1, b.1, k));
                     let mid_k = lerp(f, mid);
                     let end = lerp(mid_k, lerp(mid, t));
-                    let two = |e: (f32, f32)| (e.0 + (mid_k.0 - e.0) * 2.0 / 3.0, e.1 + (mid_k.1 - e.1) * 2.0 / 3.0);
                     // Those of the note about a whole section are so many that they stay thin.
                     if sky.stars[i].hub || sky.stars[*j].hub {
-                        a.g.curve(f, two(f), two(end), end, 1.0 * p, with(GOLD, 0.62 * there));
+                        weave(&mut threads, (f, mid_k, end), view, 1.0 * p, with(GOLD, 0.62 * there));
                     } else {
-                        a.g.curve(f, two(f), two(end), end, 5.0 * p, with(GOLD, 0.16 * there));
-                        a.g.curve(f, two(f), two(end), end, 1.7 * p, with(mix(GOLD, IVORY, 0.3), there));
+                        weave(&mut threads, (f, mid_k, end), view, 5.0 * p, with(GOLD, 0.16 * there));
+                        weave(&mut threads, (f, mid_k, end), view, 1.7 * p, with(mix(GOLD, IVORY, 0.3), there));
                     }
                 }
             }
+        }
+        // Where a star is, how large, how much of it is there, and how much it stands out. None: not on the screen.
+        let dim = |i: usize| if mine(i) { 1.0 } else { 1.0 - lit * if found.is_empty() && pair.is_none() { 0.36 } else { 0.7 } };
+        let many = sky.stars.len() > 700 && z < 0.6;
+        let cream = rgba(255, 246, 223, 1.0);
+        let (places, spots) = (&self.at, &self.on_screen);
+        let seen = |i: usize| {
+            let ((x, y, rad), there) = (spots[i], places[i][2]);
+            if there < 0.02 || x < -rad * 3.0 || x > w + rad * 3.0 || y < -rad * 3.0 || y > h + rad * 3.0 {
+                return None;
+            }
+            let big = if shine == Some(i) { grow } else { 0.0 };
+            Some((x, y, rad * (1.0 + 0.16 * big) * (0.4 + 0.6 * there), there * dim(i), big))
+        };
+        let light = |i: usize, rad: f32, k: f32, big: f32| {
+            let glow: f32 = 1.0 - near;
+            (!many || sky.stars[i].near.len() > 4 || shine == Some(i))
+                .then(|| (rad * (3.4 + 1.6 * big) * glow.max(0.45), with(sky.stars[i].colour, (0.46 + 0.25 * big) * k * glow.max(0.7))))
+        };
+        // From further away, where no star shows its picture, all of them go along with the links in one go.
+        let links = threads.len();
+        let together = near <= 0.005 && pair.is_none() && self.linked.is_none();
+        for i in 0..if together { sky.stars.len() } else { 0 } {
+            let Some((x, y, rad, k, big)) = seen(i) else { continue };
+            if sky.stars[i].ghost() {
+                threads.push(Thread::round(x, y, rad + 2.0 * u, 1.3 * p, with(IVORY, 0.55 * k)));
+                continue;
+            }
+            if let Some((r, c)) = light(i, rad, k, big) {
+                threads.push(Thread::glow(x, y, r, c));
+            }
+            let turn = if shine == Some(i) { glide(grow) * 2.0 } else { 0.0 };
+            chart::stars(&mut threads, sky.stars[i].near.len(), (x, y), rad, turn, with(cream, k * (1.0 - near * 0.9)), a.px());
+        }
+        a.g.unsoft();
+        let done = a.g.threads(&threads, [all.y, soft[1], all.bottom(), soft[3]]);
+        a.g.soft_clip(all, soft);
+        if !done {
+            // While the page comes in, and in tests.
+            threads[..links].iter().for_each(|t| t.draw(&a.g));
         }
         // What could become a line.
         if let Some((Some(i), Some(j))) = pair
@@ -1056,28 +1055,18 @@ impl SkyPage {
             a.g.lamp(q.0, q.1, 30.0 * u * (1.4 - 0.4 * k), white(0.8 * (1.0 - k * 0.6)));
         }
         // The stars.
-        let dim = |i: usize| if mine(i) { 1.0 } else { 1.0 - lit * if found.is_empty() && pair.is_none() { 0.36 } else { 0.7 } };
-        let many = sky.stars.len() > 700 && z < 0.6;
-        let cream = rgba(255, 246, 223, 1.0);
-        for i in 0..sky.stars.len() {
-            let (x, y, rad) = self.on_screen[i];
-            let there = self.at[i][2];
-            if there < 0.02 || x < -rad * 3.0 || x > w + rad * 3.0 || y < -rad * 3.0 || y > h + rad * 3.0 {
-                continue;
-            }
+        let rest: Vec<_> = (0..if together && done { 0 } else { sky.stars.len() }).filter_map(|i| Some((i, seen(i)?))).collect();
+        self.threads = threads;
+        for (i, (x, y, rad, k, big)) in rest {
             let star = &sky.stars[i];
             let me = shine == Some(i);
-            let big = if me { grow } else { 0.0 };
-            let k = there * dim(i);
             let tint = star.colour;
-            let rad = rad * (1.0 + 0.16 * big) * (0.4 + 0.6 * there);
             if star.ghost() {
                 a.g.ring(x, y, rad + 2.0 * u, 1.3 * p, with(IVORY, 0.55 * k));
                 continue;
             }
-            let glow = 1.0 - near;
-            if !many || star.near.len() > 4 || me {
-                a.g.spark(x, y, rad * (3.4 + 1.6 * big) * glow.max(0.45), with(tint, (0.46 + 0.25 * big) * k * glow.max(0.7)));
+            if let Some((r, c)) = light(i, rad, k, big) {
+                a.g.spark(x, y, r, c);
             }
             if near < 0.995 {
                 chart::star(a, star.near.len(), (x, y), rad, if me { glide(grow) * 2.0 } else { 0.0 }, with(cream, k * (1.0 - near * 0.9)));
@@ -1127,7 +1116,8 @@ impl SkyPage {
                 }
                 let low = at.1 > half.1 + half.2 * 0.04;
                 let on = lit_group == Some(g);
-                let size = (radius * 0.11).within(a.m(9.5, 12.0), a.m(13.0, 19.0));
+                // (In steps of half a point, or every letter would be made anew for each picture while you zoom.)
+                let size = ((radius * 0.11).within(a.m(9.5, 12.0), a.m(13.0, 19.0)) * 2.0).round() / 2.0;
                 // A long name by a small figure goes around it on a wider circle, so it stays readable.
                 let long = group.name.chars().count() as f32 * size * 0.95;
                 let around = (radius * 0.97 + size * if low { 1.0 } else { 0.1 }).max(long / 2.4);
@@ -1187,7 +1177,8 @@ impl SkyPage {
                 continue;
             }
             let k = k * self.at[i][2] * if own { 1.0 } else { 0.8 * dim(i) };
-            let wide = (150.0 * u * z.within(0.9, 1.6)).max(120.0 * a.dpi);
+            // In steps, so a name isn't laid out again for every picture while you zoom.
+            let wide = (150.0 * u * (z.within(0.9, 1.6) * 8.0).ceil() / 8.0).max(120.0 * a.dpi).round();
             let v = a.g.words(&sky.stars[i].name, if shine == Some(i) { t.weight(700) } else { t }, wide);
             let (tx, ty) = (x - wide / 2.0, y + rad + 4.0 * u);
             a.g.say(&v, tx + 1.0 * p, ty + 1.0 * p, [0.0, 0.0, 0.0, 0.75 * k]);
@@ -1396,6 +1387,17 @@ fn bent(p: (f32, f32), q: (f32, f32), most: f32, stop: (f32, f32)) -> Option<((f
     let from = (p.0 + x * stop.0, p.1 + y * stop.0);
     let to = (q.0 - x * stop.1, q.1 - y * stop.1);
     Some((from, ((from.0 + to.0) / 2.0 - y * bow, (from.1 + to.1) / 2.0 + x * bow), to))
+}
+/// Adds a curve, if any of it is on the screen.
+fn weave(to: &mut Vec<Thread>, (f, m, t): ((f32, f32), (f32, f32), (f32, f32)), view: R, width: f32, c: Colour) {
+    let view = view.grow(width);
+    let out = f.0.max(m.0).max(t.0) < view.x
+        || f.0.min(m.0).min(t.0) > view.right()
+        || f.1.max(m.1).max(t.1) < view.y
+        || f.1.min(m.1).min(t.1) > view.bottom();
+    if !out {
+        to.push(Thread::curve(f, m, t, width, c));
+    }
 }
 /// A line of dashes. `run`: how far they have moved.
 fn dashes(a: &App, p: (f32, f32, f32), q: (f32, f32, f32), run: f32, width: f32, c: Colour) {
@@ -1694,10 +1696,13 @@ impl View for SkyPage {
             self.throw = (0.0, 0.0);
             self.slow = false;
         } else {
-            let at = a.ui.mouse;
+            let at = a.ui.mouse();
             self.zoom_by(a, -dy * 0.24, Some(at));
         }
         a.ui.moving = true;
+    }
+    fn mouse_passes(&self) -> bool {
+        false
     }
     fn mouse(&mut self, a: &mut App, m: Mouse) -> bool {
         match m {

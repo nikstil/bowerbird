@@ -593,6 +593,9 @@ impl View for Scapes {
         }
         page_key(a, &mut self.body, p)
     }
+    fn mouse_passes(&self) -> bool {
+        false
+    }
     fn mouse(&mut self, a: &mut App, m: Mouse) -> bool {
         let held = self.sliders.holds();
         if let Some((k, v)) = self.sliders.mouse(a, m) {
@@ -608,7 +611,7 @@ impl View for Scapes {
         if self.rail.wheel(a, if dx != 0.0 { dx } else { dy }) {
             return;
         }
-        let (x, y) = a.ui.mouse;
+        let (x, y) = a.ui.mouse();
         let on = a.ui.under(x, y).and_then(|s| (0..COUNT).find(|i| tile_id(*i) == s.id)).filter(|i| Self::now(a, *i).0 > 0);
         match on {
             Some(i) if self.body.scroll.max < 1.0 => self.louder(a, i, if dy < 0.0 { 5 } else { -5 }),

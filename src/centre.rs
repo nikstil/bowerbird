@@ -798,7 +798,7 @@ impl View for Switcher {
 }
 impl App {
     /// Not over a pop-up: that waits for an answer first.
-    fn sheet_fits(&mut self) -> bool {
+    pub fn sheet_fits(&mut self) -> bool {
         let ok = self.top_view().is_none_or(|v| v.sort() == Sort::Page || v.name() == "search");
         if !ok {
             self.sound(Sound::End);

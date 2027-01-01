@@ -177,7 +177,7 @@ impl Pane {
     }
     /// What the pointer should look like: over a button, over text, or neither.
     pub fn pointer(&self) -> Pointer {
-        let (x, y) = self.ui.mouse;
+        let (x, y) = self.ui.mouse();
         if self.edge != [false; 4] {
             Pointer::Size(self.edge)
         } else if self.ui.under(x, y).is_some_and(|s| s.act.some()) {

@@ -1,0 +1,129 @@
+filters:
+  and:
+    - file.inFolder("World")
+    - file.ext == "md"
+    - file.path != "World/World.md"
+views:
+  - type: table
+    name: Everything
+    order:
+      - file.name
+      - type
+      - summary
+    sort:
+      - property: type
+        direction: ASC
+      - property: file.name
+        direction: ASC
+  - type: cards
+    name: Places
+    filters:
+      and:
+        - note.type == "place"
+    order:
+      - file.name
+      - summary
+    sort:
+      - property: file.name
+        direction: ASC
+    image: note.cover
+    cardSize: 260
+    imageAspectRatio: 0.6
+  - type: cards
+    name: Characters
+    filters:
+      and:
+        - note.type == "character"
+    order:
+      - file.name
+      - summary
+    sort:
+      - property: file.name
+        direction: ASC
+    image: note.cover
+    cardSize: 200
+    imageAspectRatio: 1.3
+  - type: cards
+    name: Factions
+    filters:
+      and:
+        - note.type == "faction"
+    order:
+      - file.name
+      - summary
+    sort:
+      - property: file.name
+        direction: ASC
+    image: note.cover
+    cardSize: 220
+    imageAspectRatio: 1
+  - type: cards
+    name: Creatures
+    filters:
+      and:
+        - note.type == "creature"
+    order:
+      - file.name
+      - summary
+    sort:
+      - property: file.name
+        direction: ASC
+    image: note.cover
+    cardSize: 240
+    imageAspectRatio: 0.7
+  - type: cards
+    name: Items
+    filters:
+      and:
+        - note.type == "item"
+    order:
+      - file.name
+      - summary
+    sort:
+      - property: file.name
+        direction: ASC
+    image: note.cover
+    cardSize: 200
+    imageAspectRatio: 1
+  - type: cards
+    name: Events
+    filters:
+      and:
+        - note.type == "event"
+    order:
+      - file.name
+      - summary
+    sort:
+      - property: file.name
+        direction: ASC
+    image: note.cover
+    cardSize: 260
+    imageAspectRatio: 0.6
+  - type: cards
+    name: Beliefs
+    filters:
+      and:
+        - note.type == "belief"
+    order:
+      - file.name
+      - summary
+    sort:
+      - property: file.name
+        direction: ASC
+    image: note.cover
+    cardSize: 220
+    imageAspectRatio: 1
+  - type: cards
+    name: Cultures
+    filters:
+      and:
+        - note.type == "culture"
+    order:
+      - file.name
+      - summary
+    sort:
+      - property: file.name
+        direction: ASC
+    image: note.cover
+    cardSize: 240
+    imageAspectRatio: 0.7

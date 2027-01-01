@@ -5,7 +5,21 @@ the menu of a games console and usable with keyboard, mouse or controller. Writt
 
 It is named after the bird that builds a display out of the things it finds.
 
-**This is a first upload of a project that is still growing.** Expect rough edges.
+![The menu](docs/home.png)
+
+![A short film of moving about](docs/film.webp)
+
+| | |
+|---|---|
+| ![A world](docs/world.png) | ![Who knows what](docs/knows.png) |
+
+## Getting it
+
+There is no ready-made download yet: [build it](#building-it) with one command. The result is a single file, `bowerbird.exe`. To install it with a
+Start menu shortcut, run it with `--install`. Without installing, it keeps everything in a `data` folder beside itself, so it also runs from a USB
+drive. It needs Windows 10 or 11 with the WebView2 runtime, which Windows 11 has.
+
+**This is a project that is still growing.** Expect rough edges.
 
 ## What it does
 
@@ -17,7 +31,9 @@ It is named after the bird that builds a display out of the things it finds.
 - **Web and music:** a built-in browser that blocks ads, and players for music and video.
 - **Making:** screen snips, a sketch pad, voice notes, a portfolio builder.
 - **Floating windows:** up to ten pages, films, notes or live views of other programs, kept beside your work.
-- **Sounds and looks:** every sound and colour can be changed.
+- **Sounds and looks:** every sound and colour can be changed, and shared as one file.
+- **Design and 3D:** a print check, a kerning game, a model viewer, and turntables, materials and render times from Blender.
+- **Extras:** send a file or link to your phone, put two windows side by side, translate a piece of the screen, say what to open.
 
 ## Building it
 
@@ -31,18 +47,16 @@ cargo build --release
 The program is `target\release\bowerbird.exe`. It keeps its settings in a `data` folder beside itself. On its first start it uses the Obsidian
 vault you opened last, or asks where your notes are, and shows you around.
 
-## What goes over the network
+## Privacy
 
-- The ad blocker downloads the EasyList and EasyPrivacy filter lists from easylist.to, and refreshes them weekly. It can be switched off in
-  Settings > Websites.
-- Web pages, players and searches you open in the app talk to their own sites, as in any browser.
-- Nothing about you or your notes is sent anywhere by the app.
+[PRIVACY.md](PRIVACY.md) lists everything the app stores and every place it connects to.
 
 Some websites' terms don't allow blocking their ads. Whether to use it there is your choice.
 
 ## For whoever works on it
 
-`DEV.md` explains how the code is laid out. `cargo test` runs the unit tests. The screen tests are not in this repository yet.
+`DEV.md` explains how the code is laid out. `cargo test` runs the unit tests, and `bash tests/public/run.sh` plays the screen tests without a
+window on the made-up notes in `tests/example`. `bash docs/make.sh` makes the pictures and the film above again.
 
 ## Licence
 

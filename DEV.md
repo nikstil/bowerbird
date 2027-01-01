@@ -42,21 +42,33 @@ New in 2.2:
 - carry.rs: taking the mini window or a message card somewhere with the mouse. It never leaves its screen, edges pull it in.
 - leave.rs: closing the app, the question before it (`ask_sure`), and shutting down.
 - explain.rs: what a setting does when it's on or off, for those that don't say it themselves (a test checks that every choice has words).
+- 3.4: duel.rs, study.rs (explain it back, answer sprint, mix-ups), today.rs, reader.rs (a second process turns PDF pages into pictures, `--pdf-pages`), mockup.rs and design.rs (mockups, stress test, critique, presenter), causes.rs (cause chains and canon, two tabs of the world workshop), queue.rs (render queue; `cargo test renders_for_real -- --ignored` with `BB_BLEND` renders for real), coach.rs, couch.rs (the controller thread drives the pointer while another program is in front, never in a game), whereami.rs (a thread looks every ten seconds for games; the test step `closed <game>` stands in for one closing), bower.rs (painted with tiny_skia). Anything that paints for more than a frame (map studio, the bower) runs on a side thread; `a.testing` paints in place, and the test step `painted <tool>` takes the real path. `opening <tool>` times a page from press to first picture.
 - keys.rs: every key and button, for the keyboard, a PlayStation or an Xbox controller. The one in your hand is shown first.
 - ask/answer.rs and answer.js: Google's AI answers in a small card. The page is opened behind the app and only its answer is read. If Google changes its page, the card gives up and offers the search.
 - accounts/: brings the websites you're signed in to over from Firefox, only when you press the button. Never read a real profile in a test (tests/make-firefox.mjs makes one), never print or save a cookie's value.
 - Fonts: three voices (titles, descriptions, buttons), chosen in the Look studio or in the font list.
-- The sky of notes is a star atlas: stars/chart.rs draws the discs, rims and moon, stars/figures.rs the engraved figures. That file is made by `node tools/atlas/export.mjs src/stars/figures.rs`, then `cargo fmt`. `Gfx::etch` keeps a drawing with many lines ready, `Gfx::stamp` a small shape that's drawn at all sizes.
+- The sky of notes is a star atlas: stars/chart.rs draws the discs, rims and moon, stars/figures.rs the engraved figures. That file is made by `node tools/atlas/export.mjs src/stars/figures.rs`, then `cargo fmt`. The links are drawn as short straight pieces: as one kept drawing, hundreds of crossing curves took 0.4 s to build at each zoom step. `Gfx::etch` keeps a drawing with many lines ready, `Gfx::stamp` a small shape that's drawn at all sizes.
 
 New in 3.0:
 - shield.rs keeps ads out of every page: EasyList and EasyPrivacy (easylist.to, weekly, plus own.txt, kept compiled in ready.bin) with the adblock crate; youtube.js skips YouTube's ads. Spotify is left alone on purpose: it suspends accounts for blocking. Never add it.
 - browser.rs is the Browser tool (address bar in web.rs, start page written to data/browser/start.html).
 - Studying: revise.rs (plan() is pure), recall.rs (picture cards in data/picture-cards).
 - Making: snip.rs, sketch.rs (pen pressure from WM_POINTER in window.rs), voice.rs (waveIn; a test never opens the microphone), portfolio.rs (writes its own PDF).
-- World: cartography.rs (drawing kept in Files/World/Drawn map.json), kin.rs (reads parents, partner, siblings, faction, leader, allies, enemies).
+- World: cartography.rs (drawing kept in Files/World/Drawn map.json; its natural look, with climates from latitude, winds and mountains, is painted by terrain.rs, which can also wall a region in with ice and storms), kin.rs (reads parents, partner, siblings, faction, leader, allies, enemies).
 - Files: work.rs (the work shelf; shelf.rs is something else: all notes' text), inside.rs (Windows OCR; PDFs are read by a second process, `--read-inside`, because Windows' PDF reader crashed the app on the way out), copies.rs.
 - Windows: layouts.rs, live.rs (DWM thumbnails of other programs, the desk, the Run key for starting with Windows; a test never writes the registry).
 - guide.rs is the first-time tour (`tour_due` is set when there are no settings yet); writing mode is in editor.rs.
+
+New in 3.3:
+- picker.rs (colour square). Fonts: size and letter spacing are part of `Cut`.
+- Design and 3D: printcheck.rs, kerning.rs, model.rs (software rasterizer: obj, stl, glb, gltf; blend and fbx go through Blender), blender.rs with blender/*.py (runs Blender quietly; never in a test).
+- worldly.rs (World workshop: seven tabs, all written into notes as plain lines and properties).
+- Browser pages: ids `browser`, `browser:2`… (browser.rs, chips in web.rs). Web clips: `save_clip` into Inbox.md.
+- qr.rs (own encoder, checked against OpenCV with QR_OUT set), phone.rs (serves one file on the home network while its code is up).
+- pc.rs `place_window` for Side by side; snip.rs Translate (inside.rs reads, translate.google.com shows).
+- command.rs: voice commands with System.Speech in a PowerShell child, a fixed list of phrases. `cargo test hears_a_spoken_command -- --ignored` checks it without a microphone.
+- share.rs: privacy, problem report (`nameless`), crash log (panic hook), updates from the releases page (off unless switched on), stick copy, `--install`/`--uninstall`, .bowerpack files. PRIVACY.md must say the same as `open_privacy`.
+- backup.rs can copy backups and work files to a second place.
 
 ## Rules
 - Everything is drawn anew each frame from models that are only rebuilt when something changes. A frame is only drawn when something moves. `App::frame` returns in how many seconds the next one is needed.
@@ -66,7 +78,7 @@ New in 3.0:
 - Nothing typed gets lost: `Editor::finish` puts text that can't be saved into the history, `App.unsaved` keeps pop-ups open, `Run.unsaved` tries the settings again.
 - When the notes folder disappears (`Vault.gone`) nothing is forgotten, nothing is written, and no new folder is made in its place.
 - Renaming a note also changes its heading, links to it, and everything the settings know it by (pins, covers, study time).
-- The app itself never goes online. Only web pages that are opened in it do.
+- The app itself goes online only for the ad lists (shield.rs) and, if switched on or asked, for new versions (share.rs). Everything else is web pages opened in it. Anything new goes into PRIVACY.md and the privacy page first.
 - Everything it remembers is in `data/` beside the program, never in %APPDATA%.
 - No crates with C code: cl.exe would start Microsoft's usage-data helper. Linking is done by rust-lld (set in .cargo/config.toml in the user folder).
 - Programs from the Start menu have names like `shell:AppsFolder\...`. Those aren't files: never make them absolute or ask whether they exist. Entries whose program is gone are left out (`win::left_behind`). A tile whose icon can't be read shows its name instead.
@@ -98,14 +110,14 @@ New in 3.0:
 ## Memory and the graphics chip
 - On mains it draws with the strongest chip that has a screen, on battery with the one its own screen hangs on.
 - Pictures on an NVIDIA chip are in the chip's own memory. Intel's are in normal memory, and its driver uses more than twice their size. That's why pics.rs keeps few, `Gfx::rest` gives spare memory back when nothing moves, and `Run::let_go` keeps only what's on the screen when the app is left alone.
-- Tried and taken out again: `D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS`. It saves 13 to 19 MB, but then a picture is ready after 12 instead of 3 ms. The tests in a window didn't show it (still a picture every 5.6 ms), only `gpu` did. So compare `gpu` with the last version before every new one.
+- The driver works without threads of its own (`D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS`) and drawing takes no lock (`SetMultithreadProtected` is off): together about a third less work for the same picture. Other threads may make textures (`upload`), but only the main thread may use `Gfx::im`. The driver then no longer stops a program that draws without waiting for the screen, so off the screen (wild.rs, tests) call `catch_up` now and then, or pictures pile up for seconds. Before 3.7 a picture was ready later that way (12 instead of 3 ms), now it isn't any more, so compare the step `gpu` with the last version before every new one (`BB_THREADS=1` in a measuring build switches the old way on).
 - Two numbers are easy to mix up: what the app really has in memory (Task Manager shows this one, `Working Set - Private`) and what it asked Windows for (`PrivateMemorySize64`, about four times as much because of the driver). The step `mem` prints both. Compare only like with like.
 - The first time a new program file shows a web page, NVIDIA's driver prepares something inside the app and keeps about 170 MB for it. It does so once per program file (and makes a new file in `%LOCALAPPDATA%\NVIDIA\DXCache` for it), so it only shows in the first run after an update or of a freshly copied exe. It isn't a leak: `let_go` gives it back (232 to 11 MB) and it doesn't come back. So measure memory in the second run. `blocks` (debug builds) lists the largest pieces of memory.
 - When the chip is lost, the program starts itself again without the opening. After a crash too, if it had run for at least 20 seconds (`win::guard`); what happened is in `data/problem.txt`.
 
 ## Tests
 
-The screen tests described here are not in the repository yet; `cargo test` runs the unit tests that are.
+`tests/public` (with the made-up notes in `tests/example` and `tests/example-more`) is in the repository: `bash tests/public/run.sh`. The other screen tests described here need this computer and stay out of it. `bash docs/make.sh` makes the front page's pictures.
 Never on the real vault, never with a visible window, never with sound, never on your own music player. Look first whether a game is running: then run less at the same time, and with `nice -n 19`. Games and programs that a test "opens" are only written down (`Os.log`). A build inside `target` refuses to open a normal window (`--really` overrides that).
 - `cargo test`
 - `VAULT=<folder with thousands of notes> tests/all.sh skbig`: the sky with very many notes.
@@ -144,3 +156,10 @@ Never on the real vault, never with a visible window, never with sound, never on
 
 ## Build
 `cargo build --release` (about two minutes), then copy target/release/bowerbird.exe to `../app/Bowerbird.exe` (close the app first, leave `../app/data` alone). The version is in Cargo.toml and in assets/app.rc, the icon in assets. Earlier versions are in `../older versions` (before 2.3 the program was called `Console Menu.exe`). The icon sketches for Bowerbird are in assets/icon-source/sketches.
+
+- **3.5 (the top 50):** `gaming/` (combo notes in `Projects/Combos.md`, XInput trainer, read-only Vortex mod lists), `shop3d/` (Blender side jobs: size, slow, samples, camera; HDRI balls with FFmpeg), `paintshop/`, `laptop/` (rules, fit, convert, rename, keep on top), `lore/` (pages read from World notes; no names hard-coded), `columns.rs` (project board: `[ ]`, `[/]`, `[x]`; internships table), `tidy.rs` (clean paste on Ctrl+Shift+V; a pasted address gets its page's title through curl.exe), `video/extra.rs`. `vault::open_mark` says whether a to-do is still open (`/` is started). A test checks every tool's icon exists.
+- **3.6 (the top 100):** `more/` holds seven families of small tools (`sums`, `sheets`, `lab`, `reports`, `disk`, `games`, `joys`); `more::features()` puts every one in the search by name, and `settings::every_setting` does the same for switches. `more/text.rs` are the text jobs in the editor's menu, `video/extra.rs` exports with FFmpeg. File moves keep an undo list; nothing is overwritten. Keys 1 to 9 on Home open tiles.
+- **3.6.1 (speed and bugs):** slow work goes through `App::in_background(work)`, whose result runs back on the screen thread (a test runs it in place). Never check every note for every word (`world::missing_names` keeps a set of names and reads notes on all cores). `more::disk::guarded` refuses to move or remove files in folders that hold notes, programs or Windows. Over 1,500 links the sky draws straight threads.
+- **3.7 (full scan, less use):** a picture on the screen costs about 0.3 ms even when nothing is drawn, so what counts is how many are made. A new background is only drawn again once its edges have moved half a point (`App::comes_in`), the light around a tile in every second picture of a fast screen (`drift_step`), nothing at all 30 s after the last touch or behind another program (`REST`, `rests`). Words on pictures keep their soft shadow as one picture (`Gfx::soft`), rings their shape (`Gfx::arc`). `Gfx::threads` draws thousands of thin curves, dots, stars, glows and rings in one call (threads.hlsl; 6,000 stars went from 45 to 160 pictures a second); not inside a layer, so the sky closes its soft edges for it. Text that grows or turns a little in every picture is made from scratch each time by Direct2D: use steps of half a point and half a degree. Small files of the tools go through `base::keep_in` and `kept_in`. Big pictures are read with `design::read_for`.
+- **A mouse that only moves** makes no new picture as long as it stays over the same thing (`App::only_passes`). Drawing code that follows the mouse asks `ui.mouse()`, which notes that this page needs every move; `ui.mouse_once()` is for what doesn't. A page whose `mouse` does something with a move says so with `mouse_passes` = false.
+- **Trying what makes it faster:** `cargo build --profile quick --features measure` takes half a minute. The step `use Right Down` presses keys and says what that costs, `BB_SAMPLE=1` shows where the time goes meanwhile, `BB_OFF=text` (or icon, shadow, block, blend, glass, pic, layer, all …) leaves one kind of drawing out. Compare second starts (`KEEP=1`), because the first one still paints artwork. `tests/usage.sh` prints a table of what the app uses in different moments (`EXES="before quick"` compares two builds), `sweep 3` moves the mouse, and after `use` it says how long a press took to reach the screen.

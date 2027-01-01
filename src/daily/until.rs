@@ -41,6 +41,7 @@ impl App {
             a.undo_with(format!("{} is back.", x.title), move |a| {
                 a.s.counts_to.push(y.clone());
                 a.s.counts_to.sort_by_key(|c| c.day);
+                a.s.dirty = true;
                 a.renew_info();
                 true
             });

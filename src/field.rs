@@ -280,7 +280,8 @@ impl Field {
                 Did::Changed
             }
             Key::Char('v') if p.ctrl => {
-                let t = os.paste();
+                // Ctrl+Shift+V leaves the mess behind.
+                let t = if s { crate::tidy::clean(&os.paste()) } else { os.paste() };
                 if t.is_empty() {
                     return Did::Moved;
                 }

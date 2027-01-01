@@ -460,6 +460,10 @@ impl Search {
             None => false,
         }
     }
+    /// The names of the app's pages, for saying them.
+    pub fn page_titles(a: &App) -> Vec<String> {
+        Search::pages(a).into_iter().map(|h| h.title.to_string()).collect()
+    }
     /// Things in the app that aren't notes.
     fn pages(a: &App) -> Vec<Hit> {
         let mut l = vec![
@@ -487,6 +491,48 @@ impl Search {
             hit("Portfolio", "A page and a PDF of your best work", "file-text", 0.0, |a| a.open_portfolio()),
             hit("Family trees", "Who's related to whom, and the factions", "users", 0.0, |a| a.open_kin()),
             hit("Map studio", "Draw your world's map: coasts, rivers, borders", "mountain", 0.0, |a| a.open_cartography()),
+            hit("Model viewer", "Turn a 3D model around", "move", 0.0, |a| a.open_model(None)),
+            hit("Turntable", "A film of your model turning, made by Blender", "rotate-cw", 0.0, |a| {
+                a.open_blender(crate::blender::Kind::Turntable)
+            }),
+            hit("Material shelf", "The materials of a .blend, each on a ball", "circle-dot", 0.0, |a| {
+                a.open_blender(crate::blender::Kind::Materials)
+            }),
+            hit("Render guess", "How long will this render take?", "timer", 0.0, |a| a.open_blender(crate::blender::Kind::Guess)),
+            hit("Who knows what", "What each character knows in the year you pick.", "eye", 0.0, |a| a.open_world(0)),
+            hit("Trade routes", "Goods moving between the places on your map.", "route", 0.0, |a| a.open_world(1)),
+            hit("Festivals", "Holy days and feasts on your world's own calendar.", "calendar", 0.0, |a| a.open_world(2)),
+            hit("Wardrobe", "Clothing and colours for each culture.", "palette", 0.0, |a| a.open_world(3)),
+            hit("Building styles", "What houses look like in each region, with pictures.", "house", 0.0, |a| a.open_world(4)),
+            hit("Chance meetings", "A random encounter from your places and peoples.", "dices", 0.0, |a| a.open_world(5)),
+            hit("Story so far", "A page for someone new to your world, made from your notes.", "book-open", 0.0, |a| a.open_world(6)),
+            hit("Cause chains", "What led to what in your world's history", "route", 0.0, |a| a.open_world(7)),
+            hit("Canon", "Mark what's settled and what's still a draft", "square-check", 0.0, |a| a.open_world(8)),
+            hit("Render queue", "Blender files, rendered one after another", "play", 0.0, |a| a.open_queue()),
+            hit("The bower", "Your bird's collection: one thing for everything you finish", "award", 0.0, |a| a.open_bower()),
+            hit("Couch mode", "Run the whole laptop from your controller", "gamepad-2", 0.0, |a| a.open_couch()),
+            hit("Where was I", "A line about where you got to in each game", "flag", 0.0, |a| a.open_whereami()),
+            hit("Shortcut coach", "One Blender or Photoshop shortcut a day, and a quiz", "keyboard", 0.0, |a| a.open_coach()),
+            hit("Privacy", "What's kept here and what goes online", "lock", 0.0, |a| a.open_privacy()),
+            hit("Report a problem", "A report with nothing personal in it", "message-circle-more", 0.0, |a| a.open_report()),
+            hit("Put it on a USB drive", "Runs from the drive with its settings", "move", 0.0, |a| a.choose_stick()),
+            hit("Share your look and sounds", "One file to give somebody", "external-link", 0.0, |a| a.share_pack()),
+            hit("Voice commands", "Say what to open (F8)", "mic", 0.0, |a| a.voice_command()),
+            hit("Send to phone", "A code your phone scans to get a file", "smartphone", 0.0, |a| a.choose_for_phone()),
+            hit("Print check", "Is your artwork sharp enough, with bleed and printable colours?", "scan", 0.0, |a| a.open_printcheck(None)),
+            hit("Kerning game", "Space a word by hand and get a score", "type", 0.0, |a| a.open_kerning()),
+            hit("Explain it back", "From memory, then what your note has that you left out", "message-circle-more", 0.0, |a| {
+                a.open_study(0)
+            }),
+            hit("Answer sprint", "Five minutes to outline an exam answer", "timer", 0.0, |a| a.open_study(1)),
+            hit("Mix-ups", "The cards you keep confusing, side by side", "repeat", 0.0, |a| a.open_study(2)),
+            hit("Movement duel", "Two design movements side by side, and a quiz", "layers", 0.0, |a| a.open_duel()),
+            hit("Today's note", "A page for today (Ctrl+D)", "notebook-pen", 0.0, |a| a.open_today()),
+            hit("Reader", "PDFs, opened where you stopped", "file-text", 0.0, |a| a.open_reader(None)),
+            hit("Mockups", "Your design on a poster, tote, phone or book", "image", 0.0, |a| a.open_mockup()),
+            hit("Logo stress test", "Tiny, one colour, reversed, blurred", "scan-eye", 0.0, |a| a.open_stress()),
+            hit("Critique", "Pin comments on your work, with a checklist", "pin", 0.0, |a| a.open_critique()),
+            hit("Crit presenter", "Your work as slides, with a three-minute clock", "presentation", 0.0, |a| a.open_present()),
             hit("Safe copies", "Dated copies of your work files", "history", 0.0, |a| a.open_work()),
             hit("Revision plan", "Exam topics for today, spread over the days left", "list-checks", 0.0, |a| a.open_revise()),
             hit("Picture cards", "Name design work: designer, year, movement", "images", 0.0, |a| a.open_recall()),
@@ -548,6 +594,14 @@ impl Search {
             for k in &KINDS {
                 let n = k.id;
                 l.push(hit(k.many, "In your world", k.icon, 0.0, move |a| a.open_shelf("World", Some(n))));
+            }
+        }
+        if a.s.tools {
+            for (name, about, family) in crate::more::features() {
+                l.push(hit(name, about, crate::more::icon_of(family), 0.0, move |a| a.open_more(family, Some(name))));
+            }
+            for (group, key, title, about) in crate::settings::every_setting(a) {
+                l.push(hit(&title, &format!("A setting · {about}"), "settings", -0.5, move |a| a.open_setting(group, key)));
             }
         }
         // What's new knows a few things by name that have no page of their own.
@@ -937,6 +991,9 @@ impl View for Search {
     }
     fn wheel(&mut self, a: &mut App, _dx: f32, dy: f32) {
         self.scroll.by(dy * 90.0 * a.u);
+    }
+    fn mouse_passes(&self) -> bool {
+        false
     }
     fn mouse(&mut self, a: &mut App, m: Mouse) -> bool {
         let size = a.m(19.0, 28.0);
