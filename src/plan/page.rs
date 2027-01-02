@@ -629,7 +629,7 @@ impl PlanPage {
             let c = *c;
             a.g.fill(r(c.x - 2.0 * u, y - 1.0, c.w, (2.0 * u).max(2.0)), accent(0.95));
             a.g.dot(c.x - 2.0 * u, y, 5.0 * u, accent(1.0));
-            let t = a.g.words(&clock(a.now), font(size).weight(700).digits(), gutter);
+            let t = a.g.words(&hours(a.now), font(size).weight(700).digits(), gutter);
             let q = r(b.x + gutter - t.w - 19.0 * u, y - t.h / 2.0 - 3.0 * u, t.w + 14.0 * u, t.h + 6.0 * u);
             a.g.block(q, q.h, accent(1.0));
             a.g.say(&t, q.x + 7.0 * u, q.cy() - t.h / 2.0, on_accent());
