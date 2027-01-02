@@ -1,7 +1,5 @@
-* text=auto
-*.sh text eol=lf
-tests/public/*.txt text eol=lf
-docs/*.txt text eol=lf
+# The same line endings on every computer, so that what is built from it is the same too.
+* text=auto eol=lf
 *.png binary
 *.webp binary
 *.ico binary
