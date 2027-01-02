@@ -51,6 +51,7 @@ const LIMITS: [&str; 10] = [
     "filling the whole frame",
 ];
 const GESTURE: [u32; 4] = [30, 60, 120, 300];
+const DICE: [usize; 7] = [6, 20, 4, 8, 10, 12, 100];
 
 /// The grey for a step from 1 to 9.
 pub fn grey(step: u32) -> u8 {
@@ -98,6 +99,8 @@ pub struct JoysPage {
     pictures: Vec<String>,
     shown: usize,
     gesture: usize,
+    /// Which dice are rolled.
+    dice: usize,
     until: f64,
     body: Body,
 }
@@ -122,6 +125,7 @@ impl JoysPage {
             pictures: vec![],
             shown: 0,
             gesture: 1,
+            dice: 0,
             until: 0.0,
             body: Default::default(),
         };
@@ -172,9 +176,6 @@ impl View for JoysPage {
     fn name(&self) -> &'static str {
         "joys"
     }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
-    }
     fn state(&self) -> String {
         format!("{}: {} ({} of {}) {}", self.job(), self.said, self.right, self.asked, self.rolls.first().cloned().unwrap_or_default())
     }
@@ -204,7 +205,7 @@ impl View for JoysPage {
             }
             "Dice roller" => {
                 buttons.push((Some("zap"), "Roll".to_string(), Act::Tell(ACT)));
-                buttons.push((Some("settings"), format!("d{}", [6, 20, 4, 8, 10, 12, 100][self.gesture % 7]), Act::Tell(SECOND)));
+                buttons.push((Some("settings"), format!("d{}", DICE[self.dice]), Act::Tell(SECOND)));
             }
             "Coin flip" => buttons.push((Some("zap"), "Flip".to_string(), Act::Tell(ACT))),
             "Wheel of choice" => {
@@ -328,7 +329,7 @@ impl View for JoysPage {
                         a.sound(Sound::Tick);
                     }
                     a.ui.wake_at((a.t + 0.25).min(self.until));
-                    let src = crate::pics::Src::File(self.pictures[self.shown].clone().into(), 0);
+                    let src = a.pics.file(&self.pictures[self.shown]);
                     let area = r(edge, y, wide, room_h);
                     if let Some(p) = a.pics.get(&src, crate::pics::Size::Page) {
                         a.g.whole(&p, area, 1.0, (0.5, 0.0));
@@ -435,7 +436,7 @@ impl View for JoysPage {
                     }
                 }
                 "Dice roller" => {
-                    let sides = [6, 20, 4, 8, 10, 12, 100][self.gesture % 7];
+                    let sides = DICE[self.dice];
                     let v = 1 + self.seed.roll(sides);
                     self.rolls.insert(0, v.to_string());
                     self.rolls.truncate(30);
@@ -458,7 +459,11 @@ impl View for JoysPage {
                 }
             },
             SECOND => {
-                self.gesture = (self.gesture + 1) % if self.job() == "Dice roller" { 7 } else { GESTURE.len() };
+                if self.job() == "Dice roller" {
+                    self.dice = (self.dice + 1) % DICE.len();
+                } else {
+                    self.gesture = (self.gesture + 1) % GESTURE.len();
+                }
                 a.sound(Sound::Tick);
             }
             EDIT => {
@@ -489,6 +494,7 @@ impl View for JoysPage {
             n if n >= PICK => {
                 self.on = (n - PICK) as usize % JOBS.len();
                 self.said.clear();
+                self.rolls.clear();
                 (self.right, self.asked) = (0, 0);
                 self.ready_at = 0.0;
                 self.green = None;

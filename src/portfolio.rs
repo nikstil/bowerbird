@@ -27,18 +27,12 @@ pub struct Folio {
 }
 
 fn load(data: &Path) -> Folio {
-    fs::read(data.join("portfolio.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    crate::base::kept_in(&data.join("portfolio.json"))
 }
 fn save(data: &Path, f: &Folio) -> std::io::Result<()> {
-    fs::create_dir_all(data)?;
-    let part = data.join("portfolio.json.part");
-    fs::write(&part, serde_json::to_vec(f)?)?;
-    fs::rename(part, data.join("portfolio.json"))
+    crate::base::keep_in(&data.join("portfolio.json"), f)
 }
-fn is_picture(p: &str) -> bool {
-    let p = p.to_lowercase();
-    [".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tif", ".tiff", ".avif"].iter().any(|e| p.ends_with(e))
-}
+use crate::recall::is_picture;
 
 /* ---------- The finished thing ---------- */
 
@@ -216,8 +210,8 @@ fn page(folio: &Folio, pieces: &[Laid]) -> String {
     )
 }
 
-/// Writes the page and the PDF into a folder. Gives the PDF.
-fn write(folio: &Folio, into: &Path) -> std::io::Result<PathBuf> {
+/// Writes the page and the PDF into a folder. Gives the PDF, and how many pictures weren't there any more.
+fn write(folio: &Folio, into: &Path) -> std::io::Result<(PathBuf, usize)> {
     let pieces: Vec<Laid> =
         folio.pieces.iter().map(|p| Laid { title: p.title.clone(), words: p.words.clone(), picture: picture(&p.file) }).collect();
     let mut folio = folio.clone();
@@ -227,9 +221,20 @@ fn write(folio: &Folio, into: &Path) -> std::io::Result<PathBuf> {
     let folio = &folio;
     let web = into.join("Page");
     fs::create_dir_all(&web)?;
+    let mut gone = 0;
     for (i, p) in pieces.iter().enumerate() {
+        let file = web.join(format!("{:02}.jpg", i + 1));
         if let Some((data, ..)) = &p.picture {
-            fs::write(web.join(format!("{:02}.jpg", i + 1)), data)?;
+            fs::write(file, data)?;
+        } else {
+            gone += 1;
+            let _ = fs::remove_file(file);
+        }
+    }
+    // Pictures of pieces you took out since would still be in the folder you share.
+    for i in pieces.len() + 1..1000 {
+        if fs::remove_file(web.join(format!("{i:02}.jpg"))).is_err() {
+            break;
         }
     }
     fs::write(web.join("index.html"), page(folio, &pieces))?;
@@ -237,7 +242,7 @@ fn write(folio: &Folio, into: &Path) -> std::io::Result<PathBuf> {
     let part = into.join("Portfolio.part");
     fs::write(&part, pdf(folio, &pieces))?;
     fs::rename(part, &out)?;
-    Ok(out)
+    Ok((out, gone))
 }
 
 /* ---------- The page in the app ---------- */
@@ -346,12 +351,19 @@ impl App {
             };
             a.with_view::<FolioPage, _>(|p, _| p.making = false);
             match done {
-                Ok(file) => {
+                Ok((file, gone)) => {
                     a.v.refresh();
                     a.s.add("made portfolio");
                     a.sound(Sound::Saved);
                     let file = file.to_string_lossy().into_owned();
                     a.toasts.with("file-text", "Your portfolio is ready. Press here to open it.", act(move |a| a.open_outside(&file)));
+                    if gone > 0 {
+                        let are = if gone == 1 { "isn't" } else { "aren't" };
+                        a.toasts.problem(format!(
+                            "{} {are} there any more, so only the words are in it.",
+                            crate::base::amount(gone, "picture")
+                        ));
+                    }
                 }
                 Err(e) => a.toasts.problem(format!("The portfolio couldn't be made: {e}")),
             }
@@ -392,9 +404,6 @@ impl FolioPage {
 impl View for FolioPage {
     fn name(&self) -> &'static str {
         "portfolio"
-    }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
     }
     fn state(&self) -> String {
         let f = self.folio.clone().unwrap_or_default();
@@ -476,7 +485,7 @@ impl View for FolioPage {
             }
             let hot = a.ui.ease(key ^ 3, a.ui.lit(key) as u8 as f32, 0.14);
             a.card_glass(b, hot, 14.0 * u);
-            a.art(&Src::File(PathBuf::from(&p.file), 0), Size::Card, b.grow(-3.0 * u), 12.0 * u, (0.5, 0.5));
+            a.art(&a.pics.file(&p.file), Size::Card, b.grow(-3.0 * u), 12.0 * u, (0.5, 0.5));
             a.ring(key, b, 14.0 * u);
             a.g.text(&p.title, b.x + 2.0 * u, b.bottom() + 8.0 * u, font(a.m(13.0, 18.0)).weight(600).lines(1), cw, white(0.96));
             let words = if p.words.is_empty() { "Nothing said about it yet" } else { &p.words };

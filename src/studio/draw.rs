@@ -96,10 +96,26 @@ pub struct Bars {
     pub part: (f32, f32),
     pub head: Option<f32>,
 }
-pub fn draw_bars(a: &App, l: &[Line], b: R, s: &Bars) {
+pub fn draw_bars(a: &mut App, l: &[Line], b: R, s: &Bars) {
     if l.is_empty() {
         return;
     }
+    // (A wave has a hundred bars. While it rests they're one picture.)
+    if s.head.is_none() {
+        use std::hash::{Hash, Hasher};
+        let mut h = crate::base::Quick::default();
+        for l in l {
+            (l.up.to_bits(), l.down.to_bits(), l.tone.to_bits()).hash(&mut h);
+        }
+        let all = r((b.x - 2.0).floor(), (b.y - 2.0).floor(), (b.w + 5.0).ceil(), (b.h + 5.0).ceil());
+        // (Where it begins within a pixel counts, and where it stands doesn't.)
+        let place = [b.x - all.x, b.y - all.y, b.w, b.h, s.wide, s.gap, s.alpha, s.part.0, s.part.1];
+        place.map(f32::to_bits).hash(&mut h);
+        return a.g.resting(h.finish(), all, |g| bars(g, l, b, s));
+    }
+    bars(&a.g, l, b, s);
+}
+fn bars(g: &Gfx, l: &[Line], b: R, s: &Bars) {
     let n = ((b.w + s.gap) / (s.wide + s.gap)).floor().max(1.0) as usize;
     let half = b.h / 2.0;
     for (i, l) in fewer(l, n).iter().enumerate() {
@@ -114,7 +130,7 @@ pub fn draw_bars(a: &App, l: &[Line], b: R, s: &Bars) {
         }
         let (up, down) = (((l.up * grow).min(1.0) * half).max(s.wide * 0.5), ((-l.down * grow).min(1.0) * half).max(s.wide * 0.5));
         let bar = r(b.x + x * b.w - s.wide / 2.0, b.cy() - up, s.wide, up + down);
-        a.g.block(bar, s.wide / 2.0, line_tint(l.tone, alpha));
+        g.block(bar, s.wide / 2.0, line_tint(l.tone, alpha));
     }
 }
 

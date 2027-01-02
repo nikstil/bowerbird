@@ -118,7 +118,34 @@ impl BoardPage {
         }
         let more = files.len().saturating_sub(MANY);
         let folder = self.folder();
-        for f in files.into_iter().take(MANY) {
+        files.truncate(MANY);
+        // Much to copy, such as a film: on the side, and the cards come when it's there.
+        let much =
+            |f: &String| if std::path::Path::new(f).starts_with(&a.v.root) { 0 } else { std::fs::metadata(f).map_or(0, |m| m.len()) };
+        if !a.testing && files.iter().map(much).sum::<u64>() > 24_000_000 {
+            let (coming, root, to) = (a.data.join("coming"), a.v.root.clone(), paths.to_vec());
+            a.toasts.plain("Copying them in…");
+            return a.in_background(move || {
+                let _ = std::fs::create_dir_all(&coming);
+                let mut got: HashMap<String, std::path::PathBuf> = HashMap::new();
+                for (i, f) in files.iter().enumerate().filter(|(_, f)| !std::path::Path::new(f).starts_with(&root)) {
+                    let part = coming.join(format!("{}-{i}", std::process::id()));
+                    if std::fs::copy(f, &part).is_ok() {
+                        got.insert(f.clone(), part);
+                    }
+                }
+                Box::new(move |a: &mut App| {
+                    a.brought = got;
+                    if a.with_view::<BoardPage, _>(|v, a| v.add_files(a, &to, at)).is_none() {
+                        a.toasts.plain("The board was closed before they were copied, so they aren't on it.");
+                    }
+                    for p in std::mem::take(&mut a.brought).into_values() {
+                        let _ = std::fs::remove_file(p);
+                    }
+                })
+            });
+        }
+        for f in files {
             let slashed = f.replace('\\', "/");
             let mine = std::path::Path::new(&f).starts_with(&a.v.root);
             let known =
@@ -751,13 +778,14 @@ impl App {
                 };
                 a.toasts.hurry(a.t);
                 if copy {
-                    let ok = a.os.copy_picture(&png);
-                    a.sound(if ok { Sound::Saved } else { Sound::Problem });
-                    if ok {
-                        a.toasts.with("copy", "The board is on the clipboard, as a picture.", Act::None)
-                    } else {
-                        a.toasts.problem("Another program is using the clipboard. Try again.")
-                    }
+                    a.copy_png(png, |a, ok| {
+                        a.sound(if ok { Sound::Saved } else { Sound::Problem });
+                        if ok {
+                            a.toasts.with("copy", "The board is on the clipboard, as a picture.", Act::None)
+                        } else {
+                            a.toasts.problem("Another program is using the clipboard. Try again.")
+                        }
+                    });
                 } else if let Some(p) = a.put_in(&png, &format!("{}.png", stem(&path)), FOLDER) {
                     a.v.refresh();
                     let full = a.v.full(&p);

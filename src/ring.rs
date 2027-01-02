@@ -90,9 +90,6 @@ impl View for Ring {
     fn sort(&self) -> Sort {
         Sort::Box
     }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
-    }
     fn key(&mut self, a: &mut App, p: Press) -> bool {
         let n = self.items.len();
         let was = self.at;

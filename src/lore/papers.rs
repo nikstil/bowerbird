@@ -5,7 +5,7 @@ use crate::{
     gfx::*,
     pages::*,
     paintshop,
-    pics::{Px, at_once, png},
+    pics::{Px, png},
     sounds::Sound,
     ui::*,
 };
@@ -63,11 +63,8 @@ pub struct PaperPage {
     style: usize,
     ink: usize,
     words: Words,
-    made: Option<(Rc<Pic>, Px)>,
+    made: Option<Rc<Pic>>,
     body: Body,
-}
-fn copy(p: &Px) -> Px {
-    Px { px: p.px.clone(), w: p.w, h: p.h }
 }
 impl PaperPage {
     pub fn new(a: &mut App, kind: Kind) -> PaperPage {
@@ -97,11 +94,8 @@ impl PaperPage {
             Kind::Form => self.paper(a, w as f32, h as f32),
             Kind::Poster => self.poster(a, w as f32, h as f32),
         }
-        match a.g.paint_end(t) {
-            Ok(px) => {
-                let px = Px { px, w, h };
-                self.made = at_once(&a.g, &px).map(|pic| (pic, px));
-            }
+        match a.g.paint_shown(t) {
+            Ok(p) => self.made = Some(Rc::new(p)),
             Err(_) => a.toasts.problem("The picture couldn't be made."),
         }
     }
@@ -284,9 +278,6 @@ impl View for PaperPage {
             Kind::Poster => "posters",
         }
     }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
-    }
     fn state(&self) -> String {
         let style = match self.kind {
             Kind::Form => FORMS[self.style],
@@ -314,16 +305,17 @@ impl View for PaperPage {
             "",
             vec![(Some("pencil"), "Words".to_string(), Act::Tell(WORDS)), (Some("save"), "Keep".to_string(), Act::Tell(KEEP))],
         );
+        let head = y;
         a.ui.fallback = id(("page button", 0));
         let left = (420.0 * u).min((w - edge * 2.0) * 0.45);
         let styles: Vec<String> = list.iter().map(|s| s.to_string()).collect();
         y = super::pages::chips(a, "paper style", edge, y, left, &styles, self.style, STYLE, 3);
         let inks: Vec<String> = INKS.iter().map(|s| s.0.to_string()).collect();
         super::pages::chips(a, "paper ink", edge, y, left, &inks, self.ink, INK, 8);
-        if let Some((pic, px)) = &self.made {
-            let room = r(edge + left + 24.0 * u, a.m(130.0, 170.0), w - edge * 2.0 - left - 24.0 * u, h - a.m(130.0, 170.0) - 70.0 * u);
-            let k = (room.w / px.w as f32).min(room.h / px.h as f32);
-            let shown = r(room.x + (room.w - px.w as f32 * k) / 2.0, room.y, px.w as f32 * k, px.h as f32 * k);
+        if let Some(pic) = &self.made {
+            let room = r(edge + left + 24.0 * u, head, w - edge * 2.0 - left - 24.0 * u, h - head - 70.0 * u);
+            let k = (room.w / pic.w).min(room.h / pic.h);
+            let shown = r(room.x + (room.w - pic.w * k) / 2.0, room.y, pic.w * k, pic.h * k);
             a.g.block(r(shown.x + 8.0 * u, shown.y + 10.0 * u, shown.w, shown.h), 4.0 * u, night(0.45));
             a.g.image(pic, shown, 4.0 * u, 1.0, (0.5, 0.5));
         }
@@ -333,15 +325,15 @@ impl View for PaperPage {
         match n {
             WORDS => self.ask(a),
             KEEP => {
-                let Some((_, px)) = &self.made else { return };
+                let Some(px) = self.made.as_ref().and_then(|p| a.g.pixels_of(p).ok()) else {
+                    return a.toasts.problem("The picture couldn't be made.");
+                };
+                let (w, h) = self.size();
+                let px = Px { px, w, h };
                 let folder = if self.kind == Kind::Form { "Forms" } else { "Posters" };
                 let name: String = self.words.title.chars().filter(|c| !"\\/:*?\"<>|".contains(*c)).take(60).collect();
                 let name = if name.trim().is_empty() { folder.to_string() } else { name.trim().to_string() };
-                let px = copy(px);
-                let Some(bytes) = png(&px) else { return a.toasts.problem("The picture couldn't be made.") };
-                if let Some(p) = paintshop::save_bytes(a, folder, &name, "png", &bytes) {
-                    paintshop::kept(a, &p);
-                }
+                paintshop::keep_aside(a, folder, move || vec![(name, "png", png(&px))], paintshop::kept_all);
             }
             n if n >= INK => {
                 self.ink = ((n - INK) as usize).min(INKS.len() - 1);

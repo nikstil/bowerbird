@@ -113,7 +113,7 @@ impl Sampler {
                 let mut chain: Vec<String> = vec![];
                 for a in stack {
                     let (file, said) = name(*a);
-                    let ours = file.starts_with("console") || file.starts_with("cm-");
+                    let ours = file.starts_with("bowerbird") || file.starts_with("cw-") || file.starts_with("cm-");
                     let step = if ours { said.chars().take(60).collect() } else { format!("{file}!{said}") };
                     if chain.last() != Some(&step) {
                         chain.push(step);
@@ -131,7 +131,7 @@ impl Sampler {
                     .map(|n| n.1)
                     .collect();
                 // Which of our own functions was at work, and who called it.
-                *ours.entry(seen.iter().take(4).map(|s| s.replace("bowerbird::", "")).collect::<Vec<_>>().join(" < ")).or_default() += 1;
+                *ours.entry(seen.iter().take(7).map(|s| s.replace("bowerbird::", "")).collect::<Vec<_>>().join(" < ")).or_default() += 1;
                 seen.sort();
                 seen.dedup();
                 for s in seen {

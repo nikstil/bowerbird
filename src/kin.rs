@@ -1,7 +1,11 @@
 //! Family trees and faction charts, drawn from what your world's notes say about each other.
 use crate::base::Within;
 use crate::{app::*, boxes::Form, gfx::*, pics::*, sounds::Sound, ui::*, vault::stem};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+    rc::Rc,
+};
 
 /// What one of your world's notes says about who it's tied to. Names, not paths.
 #[derive(Clone, Default, Debug)]
@@ -128,10 +132,13 @@ pub struct KinPage {
     size: (f32, f32),
     held: Option<((f32, f32), (f32, f32))>,
     seen: u64,
+    /// Where everyone stands, until a note changes.
+    plan: Option<Rc<Plan>>,
 }
 
 impl KinPage {
     fn read(&mut self, a: &App) {
+        self.plan = None;
         self.people =
             a.v.notes_in("World")
                 .into_iter()
@@ -187,6 +194,92 @@ impl KinPage {
     }
     fn path_of(&self, name: &str) -> Option<String> {
         self.people.iter().find(|p| p.name.eq_ignore_ascii_case(name)).map(|p| p.path.clone())
+    }
+    /// Where everyone goes, and the lines between them.
+    fn lay(&self, a: &App, of: (bool, [u32; 5])) -> Plan {
+        let factions = of.0;
+        let [bw, bh, gx, gy, u] = of.1.map(f32::from_bits);
+        let mut cards: Vec<Card> = vec![];
+        let mut lines: Vec<(f32, f32, f32, f32, Option<Colour>, f32)> = vec![];
+        let mut notes: Vec<(f32, f32, &'static str, Colour)> = vec![];
+        if factions {
+            let list: Vec<&Person> = self.people.iter().filter(|p| p.faction).collect();
+            // Ties between factions run above their names, each at its own height.
+            let mut ties: Vec<(usize, usize, bool)> = vec![];
+            for (i, f) in list.iter().enumerate() {
+                for (names, friendly) in [(&f.allies, true), (&f.enemies, false)] {
+                    for n in names {
+                        if let Some(j) = list.iter().position(|g| g.name.eq_ignore_ascii_case(n))
+                            && j != i
+                            && !ties.iter().any(|t| (t.0 == i.min(j)) && t.1 == i.max(j))
+                        {
+                            ties.push((i.min(j), i.max(j), friendly));
+                        }
+                    }
+                }
+            }
+            let top = ties.len() as f32 * 22.0 * u + 24.0 * u;
+            for (k, (i, j, friendly)) in ties.iter().enumerate() {
+                let c: Colour = if *friendly { [0.45, 0.85, 0.55, 0.95] } else { [0.95, 0.42, 0.40, 0.95] };
+                let at = |n: usize| n as f32 * (bw + gx * 2.0) + bw * (0.3 + 0.05 * (k % 8) as f32);
+                let ly = top - (k as f32 + 1.0) * 22.0 * u;
+                let k = Some(c);
+                lines.extend([(at(*i), top, at(*i), ly, k, 2.0), (at(*i), ly, at(*j), ly, k, 2.0), (at(*j), ly, at(*j), top, k, 2.0)]);
+                notes.push(((at(*i) + at(*j)) / 2.0, ly - 16.0 * u, if *friendly { "allies" } else { "enemies" }, c));
+            }
+            for (i, f) in list.iter().enumerate() {
+                let x = i as f32 * (bw + gx * 2.0);
+                cards.push(Card { name: f.name.clone(), at: r(x, top, bw, bh), about: "Faction".into(), face: None });
+                let mut members: Vec<&str> = f.leader.iter().map(String::as_str).collect();
+                for p in self.people.iter().filter(|p| !p.faction && p.member_of.iter().any(|m| m.eq_ignore_ascii_case(&f.name))) {
+                    if !members.iter().any(|m| m.eq_ignore_ascii_case(&p.name)) {
+                        members.push(&p.name);
+                    }
+                }
+                for (k, m) in members.iter().enumerate() {
+                    let at = r(x + 24.0 * u, top + bh + 18.0 * u + k as f32 * (bh + 10.0 * u), bw - 24.0 * u, bh);
+                    lines.push((x + 12.0 * u, at.y - 28.0 * u, x + 12.0 * u, at.cy(), Some(white(0.35)), 1.5));
+                    lines.push((x + 12.0 * u, at.cy(), at.x, at.cy(), Some(white(0.35)), 1.5));
+                    let leads = f.leader.iter().any(|l| l.eq_ignore_ascii_case(m));
+                    cards.push(Card { name: m.to_string(), at, about: if leads { "Leader".into() } else { "Member".into() }, face: None });
+                }
+            }
+        } else {
+            let tree = family(&self.people);
+            let wide = tree.rows.iter().map(|r| r.len()).max().unwrap_or(0) as f32 * (bw + gx) - gx;
+            let mut place: BTreeMap<String, R> = BTreeMap::new();
+            for (i, row) in tree.rows.iter().enumerate() {
+                let rw = row.len() as f32 * (bw + gx) - gx;
+                for (k, n) in row.iter().enumerate() {
+                    let at = r((wide - rw) / 2.0 + k as f32 * (bw + gx), i as f32 * (bh + gy), bw, bh);
+                    place.insert(n.clone(), at);
+                    cards.push(Card { name: n.clone(), at, about: String::new(), face: None });
+                }
+            }
+            for (p, c) in &tree.down {
+                if let (Some(p), Some(c)) = (place.get(p), place.get(c)) {
+                    let mid = c.y - gy / 2.0;
+                    let k = Some(white(0.45));
+                    lines.extend([
+                        (p.cx(), p.bottom(), p.cx(), mid, k, 1.6),
+                        (p.cx(), mid, c.cx(), mid, k, 1.6),
+                        (c.cx(), mid, c.cx(), c.y, k, 1.6),
+                    ]);
+                }
+            }
+            for (x, y) in &tree.pairs {
+                if let (Some(x), Some(y)) = (place.get(x), place.get(y)) {
+                    let (l, rr) = if x.x < y.x { (x, y) } else { (y, x) };
+                    lines.push((l.right(), l.cy() - 3.0 * u, rr.x, rr.cy() - 3.0 * u, None, 1.6));
+                    lines.push((l.right(), l.cy() + 3.0 * u, rr.x, rr.cy() + 3.0 * u, None, 1.6));
+                }
+            }
+        }
+        for c in &mut cards {
+            c.face = self.path_of(&c.name).and_then(|p| a.v.cover_of(&p)).map(|p| a.v.full(&p));
+        }
+        let size = cards.iter().fold((0.0, 0.0), |m: (f32, f32), c| (m.0.max(c.at.right()), m.1.max(c.at.bottom())));
+        Plan { of, cards, lines, notes, size }
     }
 }
 
@@ -254,14 +347,26 @@ struct Card {
     name: String,
     at: R,
     about: String,
+    face: Option<PathBuf>,
+}
+/// The boxes, the lines between them (those of a pair in the accent colour: none given) and what stands beside a line.
+struct Plan {
+    of: (bool, [u32; 5]),
+    cards: Vec<Card>,
+    lines: Vec<(f32, f32, f32, f32, Option<Colour>, f32)>,
+    notes: Vec<(f32, f32, &'static str, Colour)>,
+    size: (f32, f32),
+}
+impl Card {
+    /// Someone can be a member of several factions, so the place counts too.
+    fn key(&self) -> u64 {
+        id(("kin", &self.name, self.at.x as i32, self.at.y as i32))
+    }
 }
 
 impl View for KinPage {
     fn name(&self) -> &'static str {
         "kin"
-    }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
     }
     fn state(&self) -> String {
         if self.factions {
@@ -314,92 +419,21 @@ impl View for KinPage {
                 (Some("link"), "Add a tie".into(), act(|a| a.add_tie())),
             ],
         );
-        let (bw, bh, gx, gy) = (a.m(214.0, 292.0), a.m(60.0, 84.0), a.m(22.0, 30.0), a.m(64.0, 90.0));
-        let mut cards: Vec<Card> = vec![];
-        let mut lines: Vec<(f32, f32, f32, f32, Colour, f32)> = vec![];
-        let mut notes: Vec<(f32, f32, String, Colour)> = vec![];
-        if factions {
-            let list: Vec<&Person> = self.people.iter().filter(|p| p.faction).collect();
-            // Ties between factions run above their names, each at its own height.
-            let mut ties: Vec<(usize, usize, bool)> = vec![];
-            for (i, f) in list.iter().enumerate() {
-                for (names, friendly) in [(&f.allies, true), (&f.enemies, false)] {
-                    for n in names {
-                        if let Some(j) = list.iter().position(|g| g.name.eq_ignore_ascii_case(n))
-                            && j != i
-                            && !ties.iter().any(|t| (t.0 == i.min(j)) && t.1 == i.max(j))
-                        {
-                            ties.push((i.min(j), i.max(j), friendly));
-                        }
-                    }
-                }
-            }
-            let top = ties.len() as f32 * 22.0 * u + 24.0 * u;
-            for (k, (i, j, friendly)) in ties.iter().enumerate() {
-                let c: Colour = if *friendly { [0.45, 0.85, 0.55, 0.95] } else { [0.95, 0.42, 0.40, 0.95] };
-                let at = |n: usize| n as f32 * (bw + gx * 2.0) + bw * (0.3 + 0.05 * (k % 8) as f32);
-                let ly = top - (k as f32 + 1.0) * 22.0 * u;
-                lines.extend([(at(*i), top, at(*i), ly, c, 2.0), (at(*i), ly, at(*j), ly, c, 2.0), (at(*j), ly, at(*j), top, c, 2.0)]);
-                notes.push(((at(*i) + at(*j)) / 2.0, ly - 16.0 * u, if *friendly { "allies".into() } else { "enemies".into() }, c));
-            }
-            for (i, f) in list.iter().enumerate() {
-                let x = i as f32 * (bw + gx * 2.0);
-                cards.push(Card { name: f.name.clone(), at: r(x, top, bw, bh), about: "Faction".into() });
-                let mut members: Vec<&str> = f.leader.iter().map(String::as_str).collect();
-                for p in self.people.iter().filter(|p| !p.faction && p.member_of.iter().any(|m| m.eq_ignore_ascii_case(&f.name))) {
-                    if !members.iter().any(|m| m.eq_ignore_ascii_case(&p.name)) {
-                        members.push(&p.name);
-                    }
-                }
-                for (k, m) in members.iter().enumerate() {
-                    let at = r(x + 24.0 * u, top + bh + 18.0 * u + k as f32 * (bh + 10.0 * u), bw - 24.0 * u, bh);
-                    lines.push((x + 12.0 * u, at.y - 28.0 * u, x + 12.0 * u, at.cy(), white(0.35), 1.5));
-                    lines.push((x + 12.0 * u, at.cy(), at.x, at.cy(), white(0.35), 1.5));
-                    let leads = f.leader.iter().any(|l| l.eq_ignore_ascii_case(m));
-                    cards.push(Card { name: m.to_string(), at, about: if leads { "Leader".into() } else { "Member".into() } });
-                }
-            }
-        } else {
-            let tree = family(&self.people);
-            let wide = tree.rows.iter().map(|r| r.len()).max().unwrap_or(0) as f32 * (bw + gx) - gx;
-            let mut place: BTreeMap<String, R> = BTreeMap::new();
-            for (i, row) in tree.rows.iter().enumerate() {
-                let rw = row.len() as f32 * (bw + gx) - gx;
-                for (k, n) in row.iter().enumerate() {
-                    let at = r((wide - rw) / 2.0 + k as f32 * (bw + gx), i as f32 * (bh + gy), bw, bh);
-                    place.insert(n.clone(), at);
-                    cards.push(Card { name: n.clone(), at, about: String::new() });
-                }
-            }
-            for (p, c) in &tree.down {
-                if let (Some(p), Some(c)) = (place.get(p), place.get(c)) {
-                    let mid = c.y - gy / 2.0;
-                    let k = white(0.45);
-                    lines.extend([
-                        (p.cx(), p.bottom(), p.cx(), mid, k, 1.6),
-                        (p.cx(), mid, c.cx(), mid, k, 1.6),
-                        (c.cx(), mid, c.cx(), c.y, k, 1.6),
-                    ]);
-                }
-            }
-            for (x, y) in &tree.pairs {
-                if let (Some(x), Some(y)) = (place.get(x), place.get(y)) {
-                    let (l, rr) = if x.x < y.x { (x, y) } else { (y, x) };
-                    let k = accent(0.9);
-                    lines.push((l.right(), l.cy() - 3.0 * u, rr.x, rr.cy() - 3.0 * u, k, 1.6));
-                    lines.push((l.right(), l.cy() + 3.0 * u, rr.x, rr.cy() + 3.0 * u, k, 1.6));
-                }
-            }
+        let of = (factions, [a.m(214.0, 292.0), a.m(60.0, 84.0), a.m(22.0, 30.0), a.m(64.0, 90.0), u].map(f32::to_bits));
+        if self.plan.as_ref().is_none_or(|p| p.of != of) {
+            self.plan = Some(Rc::new(self.lay(a, of)));
         }
+        let Some(plan) = self.plan.clone() else { return };
+        let cards = &plan.cards;
         // How far it can be moved.
-        self.size = cards.iter().fold((0.0, 0.0), |m, c| (m.0.max(c.at.right()), m.1.max(c.at.bottom())));
+        self.size = plan.size;
         let room = r(edge, y + 8.0 * u, w - edge * 2.0, h - y - 60.0 * u);
         let least = ((room.w - self.size.0).min(0.0), (room.h - self.size.1).min(0.0));
         // The focused box is brought into view.
         if a.ui.focus != self.seen {
             self.seen = a.ui.focus;
             if a.ui.keys
-                && let Some(c) = cards.iter().find(|c| id(("kin", &c.name, c.at.y as i32)) == self.seen)
+                && let Some(c) = cards.iter().find(|c| c.key() == self.seen)
             {
                 self.off.0 = self.off.0.within(-c.at.x, room.w - c.at.right());
                 self.off.1 = self.off.1.within(-c.at.y, room.h - c.at.bottom());
@@ -407,7 +441,7 @@ impl View for KinPage {
         }
         self.off = (self.off.0.within(least.0, 0.0), self.off.1.within(least.1, 0.0));
         let base = (room.x + ((room.w - self.size.0) / 2.0).max(0.0) + self.off.0, room.y + self.off.1);
-        a.ui.fallback = cards.first().map_or(id("page back"), |c| id(("kin", &c.name, c.at.y as i32)));
+        a.ui.fallback = cards.first().map_or(id("page back"), Card::key);
         if cards.is_empty() {
             let t = if factions {
                 "No factions yet. Make a faction, then add a tie: someone who's a member of it."
@@ -417,25 +451,39 @@ impl View for KinPage {
             a.g.text(t, edge, y + 12.0 * u, font(a.m(15.0, 20.0)), w - edge * 2.0, QUIET);
         }
         a.g.clip(room.grow(6.0 * u));
-        for l in &lines {
-            a.g.line(base.0 + l.0, base.1 + l.1, base.0 + l.2, base.1 + l.3, l.5 * u, l.4);
+        // (In a large family most of it is out of sight.)
+        let sees = |b: R| {
+            b.right() > room.x - 8.0 * u && b.x < room.right() + 8.0 * u && b.bottom() > room.y - 8.0 * u && b.y < room.bottom() + 8.0 * u
+        };
+        for l in &plan.lines {
+            let b = r(base.0 + l.0.min(l.2), base.1 + l.1.min(l.3), (l.0 - l.2).abs(), (l.1 - l.3).abs());
+            if sees(b) {
+                a.g.line(base.0 + l.0, base.1 + l.1, base.0 + l.2, base.1 + l.3, l.5 * u, l.4.unwrap_or_else(|| accent(0.9)));
+            }
         }
-        for (x, ny, t, c) in &notes {
+        for (x, ny, t, c) in &plan.notes {
             a.g.text(t, base.0 + x - 24.0 * u, base.1 + ny, font(a.m(11.0, 15.0)).weight(600), 80.0 * u, *c);
         }
         a.ui.row = 4;
         for (i, c) in cards.iter().enumerate() {
             let b = r(base.0 + c.at.x, base.1 + c.at.y, c.at.w, c.at.h);
-            let key = id(("kin", &c.name, c.at.y as i32));
+            let key = c.key();
+            let near =
+                b.right() > room.x - room.w && b.x < room.right() + room.w && b.bottom() > room.y - room.h && b.y < room.bottom() + room.h;
+            if i > 0 && !near && key != a.ui.focus && a.ui.want != Some(key) {
+                continue;
+            }
             a.ui.put(&a.g, key, b, Act::Tell(i as u32));
+            if !sees(b) {
+                continue;
+            }
             let hot = a.ui.ease(key ^ 3, a.ui.lit(key) as u8 as f32, 0.14);
             a.card_glass(b, hot, 12.0 * u);
             let s = b.h - 14.0 * u;
             let face = r(b.x + 7.0 * u, b.y + 7.0 * u, s, s);
-            let cover = self.path_of(&c.name).and_then(|p| a.v.cover_of(&p)).map(|p| a.v.full(&p));
-            match cover {
+            match &c.face {
                 Some(p) => {
-                    a.art(&Src::File(p, 0), Size::Small, face, 9.0 * u, (0.5, 0.3));
+                    a.art(&a.pics.file(p), Size::Small, face, 9.0 * u, (0.5, 0.3));
                 }
                 None => {
                     a.g.block(face, 9.0 * u, white(0.1));
@@ -455,26 +503,8 @@ impl View for KinPage {
         a.draw_hints(&self.hints(a));
     }
     fn press(&mut self, a: &mut App, n: u32) {
-        // (The boxes are numbered in the order they're drawn: the same order again gives the name.)
-        let names: Vec<String> = if self.factions {
-            self.people
-                .iter()
-                .filter(|p| p.faction)
-                .flat_map(|f| {
-                    let mut m: Vec<String> = vec![f.name.clone()];
-                    m.extend(f.leader.iter().cloned());
-                    for p in self.people.iter().filter(|p| !p.faction && p.member_of.iter().any(|x| x.eq_ignore_ascii_case(&f.name))) {
-                        if !m[1..].iter().any(|x| x.eq_ignore_ascii_case(&p.name)) {
-                            m.push(p.name.clone());
-                        }
-                    }
-                    m
-                })
-                .collect()
-        } else {
-            family(&self.people).rows.into_iter().flatten().collect()
-        };
-        if let Some(p) = names.get(n as usize).and_then(|n| self.path_of(n)) {
+        let name = self.plan.as_ref().and_then(|p| p.cards.get(n as usize)).map(|c| c.name.clone());
+        if let Some(p) = name.and_then(|n| self.path_of(&n)) {
             a.open_note(&p, None);
         }
     }

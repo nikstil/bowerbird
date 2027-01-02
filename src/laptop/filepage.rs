@@ -40,6 +40,8 @@ pub struct FilePage {
     /// The names were just changed: show them as they are until something is picked again.
     renamed: bool,
     done: Made,
+    /// How large each new file is.
+    large: Vec<u64>,
     working: Option<mpsc::Receiver<Made>>,
     body: Body,
 }
@@ -61,6 +63,7 @@ impl FilePage {
             words: Default::default(),
             renamed: false,
             done: vec![],
+            large: vec![],
             working: None,
             body: Default::default(),
         }
@@ -165,6 +168,7 @@ impl FilePage {
         } else if let Some((_, Err(why))) = made.first() {
             a.toasts.problem(why.clone());
         }
+        self.large = made.iter().map(|d| d.1.as_ref().ok().and_then(|p| std::fs::metadata(p).ok()).map_or(0, |m| m.len())).collect();
         self.done = made;
     }
     fn rename(&mut self, a: &mut App) {
@@ -240,9 +244,6 @@ impl FilePage {
 impl View for FilePage {
     fn name(&self) -> &'static str {
         self.words_page().0
-    }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
     }
     fn state(&self) -> String {
         let made: Vec<String> = self.done.iter().map(|d| d.1.as_ref().map_or_else(|e| e.clone(), |p| file_name(p))).collect();
@@ -343,7 +344,7 @@ impl View for FilePage {
             let key = id(("file row", i));
             a.ui.row = 7 + i as u32;
             a.ui.put(&a.g, key, row, Act::None);
-            self.body.at(key, cy - top, each + gap);
+            self.body.at(key, cy - top, cy - top + each + gap);
             if cy > h || row.bottom() < y - each {
                 continue;
             }
@@ -351,9 +352,9 @@ impl View for FilePage {
             let (line, under, colour) = match self.job {
                 Job::Rename if self.renamed => (file_name(f), String::new(), accent(1.0)),
                 Job::Rename => (format!("{}  →  {}", file_name(f), names[i]), String::new(), white(0.95)),
-                _ => match self.done.iter().find(|d| d.0 == *f) {
-                    Some((_, Ok(p))) => {
-                        let size = std::fs::metadata(p).map_or(0, |m| m.len());
+                _ => match self.done.iter().enumerate().find(|d| d.1.0 == *f).map(|(n, d)| (n, &d.1)) {
+                    Some((n, Ok(p))) => {
+                        let size = self.large.get(n).copied().unwrap_or(0);
                         (file_name(f), format!("Made {}, {}", file_name(p), files::size_said(size)), accent(1.0))
                     }
                     Some((_, Err(why))) => (file_name(f), why.clone(), rgba(255, 140, 120, 1.0)),

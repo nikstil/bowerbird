@@ -177,6 +177,10 @@ impl App {
     pub fn tend_voice(&mut self) {
         let t = self.t;
         let Some(v) = &mut self.voice else { return };
+        // There's no microphone, or it's as long as it can be.
+        if v.thread.as_ref().is_some_and(|t| t.is_finished()) {
+            return self.end_voice(true);
+        }
         if !v.held || unsafe { GetAsyncKeyState(VK_F9.0 as i32) } < 0 {
             return;
         }

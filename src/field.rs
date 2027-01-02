@@ -133,13 +133,13 @@ impl Field {
         self.future.clear();
         self.last = kind;
     }
-    /// Puts text at the cursor, instead of what's selected.
     /// Another text instead, with the cursor at its end.
     pub fn set_all(&mut self, t: &str) {
         self.from = 0;
         self.at = self.text.len();
         self.put(t);
     }
+    /// Puts text at the cursor, instead of what's selected.
     pub fn put(&mut self, s: &str) {
         let s = if self.many { s.replace('\r', "") } else { s.replace(['\r', '\n'], " ") };
         let one = s.chars().count() == 1;

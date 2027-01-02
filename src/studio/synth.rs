@@ -23,8 +23,7 @@ impl Hiss {
     }
 }
 
-/// From 1 to 0 while `x` goes from 0 to 1. Things in the real world fall quickly at first.
-/// How something dies away: from 1 to 0 while x goes from 0 to 1.
+/// How something dies away: from 1 to 0 while `x` goes from 0 to 1. Things in the real world fall quickly at first.
 pub fn fall(x: f32, bend: f32) -> f32 {
     let k = 5.0 * 2f32.powf(bend / 50.0);
     let end = (-k).exp();

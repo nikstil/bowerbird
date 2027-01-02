@@ -641,7 +641,9 @@ impl App {
         if let Some(t) = &f.todo {
             let (x, y) = (t.clone(), t.clone());
             o.add("check", "It's done", move |a| a.tick(&x));
-            o.add("trash-2", "Delete it", move |a| a.rewrite_todo(&y, None));
+            o.add("trash-2", "Delete it", move |a| {
+                a.rewrite_todo(&y, None);
+            });
         }
         if f.what == What::Empty {
             o.add("trash-2", "Delete the note…", on(&|a, f| a.delete_note(&f.path)));
@@ -747,6 +749,8 @@ pub struct Checkup {
     scan: Option<Scan>,
     done: bool,
     list: Vec<Finding>,
+    /// What the list was made from: the report, and how much of it was fine with you.
+    of: Option<(Rc<Report>, usize)>,
     only: Option<What>,
     body: Body,
 }
@@ -765,6 +769,7 @@ impl Checkup {
     }
     fn fill(&mut self, a: &App) {
         self.list = a.to_check();
+        self.of = a.check.report.clone().map(|r| (r, a.s.fine.len()));
         if self.only.is_some_and(|w| !self.list.iter().any(|f| f.what == w)) {
             self.only = None;
         }
@@ -919,7 +924,8 @@ impl View for Checkup {
                     a.ui.want = Some(row_key(f));
                 }
             }
-        } else if self.list.iter().any(|f| a.s.fine.contains(&f.key())) || self.list.len() != a.to_check().len() {
+        } else if !self.of.as_ref().is_some_and(|(r, n)| *n == a.s.fine.len() && a.check.report.as_ref().is_some_and(|x| Rc::ptr_eq(x, r)))
+        {
             self.fill(a);
         }
         let simple = self.list.iter().filter(|f| f.simple()).count();

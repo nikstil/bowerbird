@@ -5,7 +5,6 @@ use crate::{
     laptop::files::find_program,
     pages::*,
     pics::{Px, at_once},
-    sounds::Sound,
     ui::*,
 };
 use std::{
@@ -191,7 +190,7 @@ impl View for SkiesPage {
             let key = id(("sky", i));
             a.ui.row = 5 + (i / cols) as u32;
             a.ui.put(&a.g, key, cell, Act::Tell(PICK + i as u32));
-            self.body.at(key, cell.y - top, each);
+            self.body.at(key, cell.y - top, cell.y - top + each);
             if cell.y > h || cell.bottom() + 40.0 * u < y {
                 continue;
             }
@@ -218,8 +217,7 @@ impl View for SkiesPage {
             n if n >= PICK => {
                 if let Some(f) = self.files.get((n - PICK) as usize) {
                     let path = f.to_string_lossy().into_owned();
-                    a.copy_text(&path, "Where the sky is, copied. Paste it into Blender's file box.");
-                    a.sound(Sound::Select);
+                    a.copy_text(&path, "where the sky is. Paste it into Blender's file box");
                 }
             }
             _ => {}

@@ -163,27 +163,26 @@ impl Wheel {
         let n = 420i32;
         let (half, bright) = (n as f32 / 2.0, (v as f32 / 60.0).max(0.05));
         let hues: Vec<f32> = (0..720).map(|i| self.hue(i as f32 / 2.0)).collect();
-        let mut px = Vec::with_capacity((n * n * 4) as usize);
-        for y in 0..n {
-            for x in 0..n {
+        let mut px = vec![0; (n * n * 4) as usize];
+        crate::base::by_rows(&mut px, n as usize * 4, |y, row| {
+            for (x, to) in row.chunks_exact_mut(4).enumerate() {
                 let (dx, dy) = (x as f32 + 0.5 - half, y as f32 + 0.5 - half);
                 let d = dx.hypot(dy);
                 let cover = (half - d).within(0.0, 1.0);
                 if cover <= 0.0 {
-                    px.extend_from_slice(&[0; 4]);
                     continue;
                 }
                 let turn = dx.atan2(-dy).to_degrees().rem_euclid(360.0);
                 let c = from_hsv(hues[(turn * 2.0) as usize % 720], (d / half).min(1.0), bright);
-                px.extend_from_slice(&[
+                to.copy_from_slice(&[
                     (c[2] as f32 * cover) as u8,
                     (c[1] as f32 * cover) as u8,
                     (c[0] as f32 * cover) as u8,
                     (255.0 * cover) as u8,
                 ]);
             }
-        }
-        let p = at_once(&a.g, &Px { px, w: n as u32, h: n as u32 })?;
+        });
+        let p = bare(&a.g, &Px { px, w: n as u32, h: n as u32 })?;
         self.pic = Some((p.clone(), self.painter, v));
         Some(p)
     }

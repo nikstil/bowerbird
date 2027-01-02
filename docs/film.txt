@@ -1,4 +1,5 @@
 # The short film on the front page: a picture every tenth of a second while moving about.
+time 2026-11-14 19:40
 home
 wait 3
 shot shots/f000.png

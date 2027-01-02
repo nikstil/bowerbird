@@ -212,9 +212,6 @@ impl View for Pill {
     fn sort(&self) -> Sort {
         Sort::Box
     }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
-    }
     fn draw(&mut self, a: &mut App) {
         let d = a.dpi;
         if let Some(h) = a.playing.now.clone().filter(|h| !h.title.is_empty()) {
@@ -842,9 +839,6 @@ pub struct Page;
 impl View for Page {
     fn name(&self) -> &'static str {
         "floating page"
-    }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
     }
     fn draw(&mut self, a: &mut App) {
         a.g.fill(r(0.0, 0.0, a.g.w, a.g.h), rgba(9, 12, 19, 1.0));

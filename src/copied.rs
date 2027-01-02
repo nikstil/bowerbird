@@ -23,11 +23,22 @@ impl App {
         }
         let what = match Some(self.os.paste()).filter(|t| !t.trim().is_empty() && t.len() < 200_000) {
             Some(t) => What::Words(t),
-            None => match self.os.has_picture().then(|| self.os.paste_picture()).flatten() {
-                Some(b) if b.len() < 40_000_000 => What::Picture(Arc::new(b)),
-                _ => return,
-            },
+            None => {
+                let Some(p) = self.os.has_picture().then(|| self.os.copied_picture()).flatten() else { return };
+                let at = self.now;
+                return self.in_background(move || {
+                    let b = p.png().filter(|b| b.len() < 40_000_000);
+                    Box::new(move |a| {
+                        if let Some(b) = b {
+                            a.add_copied(What::Picture(Arc::new(b)), at);
+                        }
+                    })
+                });
+            }
         };
+        self.add_copied(what, self.now);
+    }
+    fn add_copied(&mut self, what: What, at: i64) {
         let same = |c: &Copied| match (&c.what, &what) {
             (What::Words(a), What::Words(b)) => a == b,
             (What::Picture(a), What::Picture(b)) => a == b,
@@ -35,7 +46,7 @@ impl App {
         };
         self.copied.retain(|c| !same(c));
         self.copied_n += 1;
-        self.copied.insert(0, Copied { what, at: self.now, n: self.copied_n });
+        self.copied.insert(0, Copied { what, at, n: self.copied_n });
         self.copied.truncate(MOST);
     }
     fn copy_again(&mut self, n: u64) {
@@ -46,12 +57,31 @@ impl App {
                 self.os.copy(t);
             }
             What::Picture(b) => {
-                self.os.copy_picture(b);
+                let png = b.to_vec();
+                self.close(true);
+                return self.copy_png(png, |a, ok| {
+                    a.sound(if ok { Sound::Saved } else { Sound::Problem });
+                    if ok {
+                        a.toasts.with("copy", "Copied again. Ctrl+V puts it anywhere.", Act::None)
+                    } else {
+                        a.toasts.problem("Another program is using the clipboard. Try again.")
+                    }
+                });
             }
         }
         self.sound(Sound::Saved);
         self.close(true);
         self.toasts.with("copy", "Copied again. Ctrl+V puts it anywhere.", Act::None);
+    }
+    /// Puts a picture on the clipboard, then says whether it got there.
+    pub fn copy_png(&mut self, png: Vec<u8>, then: impl FnOnce(&mut App, bool) + Send + 'static) {
+        self.in_background(move || {
+            let p = crate::win::ForClipboard::new(png);
+            Box::new(move |a: &mut App| {
+                let ok = a.os.copy_picture(&p);
+                then(a, ok);
+            })
+        });
     }
     /// The list. The first time it asks whether it may remember them.
     pub fn open_copied(&mut self) {

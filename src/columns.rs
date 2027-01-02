@@ -4,7 +4,7 @@ use crate::{app::*, base::*, boxes::Form, gfx::*, pages::*, sounds::Sound, ui::*
 const ADD: u32 = 1;
 const OPEN: u32 = 2;
 const PICK: u32 = 100;
-const CARD: u32 = 1000;
+const CARD: u32 = 1_000_000;
 
 pub const APPLY: &str = "Projects/Internships.md";
 const STAGES: [&str; 5] = ["To apply", "Applied", "Interview", "Offer", "No"];
@@ -90,6 +90,8 @@ pub struct ColumnsPage {
     cards: Vec<Card>,
     projects: Vec<String>,
     on: usize,
+    /// The notes and the choice these cards were read for.
+    of: Option<(u64, usize)>,
     /// The card held, where it was taken, and where it is now.
     drag: Option<(usize, (f32, f32), (f32, f32))>,
     shown: Vec<(usize, R)>,
@@ -98,7 +100,17 @@ pub struct ColumnsPage {
 }
 impl ColumnsPage {
     pub fn new(kind: Kind) -> ColumnsPage {
-        ColumnsPage { kind, cards: vec![], projects: vec![], on: 0, drag: None, shown: vec![], lanes: vec![], body: Default::default() }
+        ColumnsPage {
+            kind,
+            cards: vec![],
+            projects: vec![],
+            on: 0,
+            of: None,
+            drag: None,
+            shown: vec![],
+            lanes: vec![],
+            body: Default::default(),
+        }
     }
     fn names(&self) -> &'static [&'static str] {
         match self.kind {
@@ -243,6 +255,9 @@ impl ColumnsPage {
         }
     }
 }
+fn card_key(i: usize) -> u64 {
+    id(("column card", i))
+}
 impl View for ColumnsPage {
     fn name(&self) -> &'static str {
         match self.kind {
@@ -260,6 +275,27 @@ impl View for ColumnsPage {
         self.body.scroll.by(dy * 140.0);
     }
     fn key(&mut self, a: &mut App, p: Press) -> bool {
+        // Left and right: to what lies beside it in the next column that has something.
+        if let Key::Left | Key::Right = p.key
+            && let Some(now) = (0..self.cards.len()).find(|i| card_key(*i) == a.ui.focus)
+        {
+            let spot = |i: usize| a.ui.spot(card_key(i)).map(|s| s.r);
+            let Some(from) = spot(now) else { return false };
+            let way = if p.key == Key::Left { -1.0 } else { 1.0 };
+            let far = |r: R| ((r.x - from.x) * way, (r.y - from.y).abs());
+            let to = (0..self.cards.len())
+                .filter_map(|i| Some((i, far(spot(i)?))))
+                .filter(|(_, f)| f.0 > 1.0)
+                .min_by(|a, b| a.1.0.total_cmp(&b.1.0).then(a.1.1.total_cmp(&b.1.1)));
+            return match to {
+                Some((i, _)) => {
+                    a.ui.set(card_key(i));
+                    a.sound(Sound::Move);
+                    true
+                }
+                None => false,
+            };
+        }
         page_key(a, &mut self.body, p)
     }
     fn mouse_passes(&self) -> bool {
@@ -291,7 +327,10 @@ impl View for ColumnsPage {
         }
     }
     fn draw(&mut self, a: &mut App) {
-        self.read(a);
+        if self.of != Some((a.v.rev, self.on)) {
+            self.read(a);
+            self.of = Some((a.v.rev, self.on));
+        }
         let (u, w, h, edge) = (a.u, a.g.w, a.g.h, a.edge());
         let (title, add, note) = match self.kind {
             Kind::Projects => ("Project board", "Add a to-do", None),
@@ -307,7 +346,7 @@ impl View for ColumnsPage {
         if self.kind == Kind::Projects && !self.projects.is_empty() {
             let mut l = vec!["All projects".to_string()];
             l.extend(self.projects.clone());
-            y = crate::lore::pages::chips(a, "board project", edge, y, wide, &l, self.on, PICK, 3);
+            y = crate::lore::pages::many_chips(a, "board project", edge, y, wide, &l, self.on, PICK, 3, "Which project?");
         }
         if self.cards.is_empty() {
             let t = match self.kind {
@@ -339,6 +378,8 @@ impl View for ColumnsPage {
         let top = y - at;
         self.shown.clear();
         let mut tall = vec![0.0f32; names.len()];
+        // How many of each column were put down already.
+        let mut place = vec![0u32; names.len()];
         let order: Vec<Card> = self.cards.clone();
         for (i, c) in order.iter().enumerate() {
             let l = self.lanes[c.column];
@@ -348,10 +389,11 @@ impl View for ColumnsPage {
             let uh = if c.under.is_empty() { 0.0 } else { a.g.words(&c.under, small, cw - 24.0 * u).h + 4.0 * u };
             let each = th + uh + 20.0 * u;
             let card = r(l.x, top + tall[c.column], cw, each);
-            let key = id(("column card", i));
-            a.ui.row = 5 + i as u32;
+            let key = card_key(i);
+            a.ui.row = 20 + place[c.column];
+            place[c.column] += 1;
             a.ui.put(&a.g, key, card, Act::Tell(CARD + i as u32));
-            self.body.at(key, tall[c.column], each + 8.0 * u);
+            self.body.at(key, tall[c.column], tall[c.column] + each + 8.0 * u);
             tall[c.column] += each + 8.0 * u;
             if card.y > h || card.bottom() < y {
                 continue;

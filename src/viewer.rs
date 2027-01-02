@@ -87,7 +87,7 @@ impl Viewer {
     }
     fn src_of(&self, a: &App, i: usize) -> Src {
         let p = &self.list[i];
-        if Path::new(p).is_absolute() { Src::File(p.into(), 0) } else { a.file_src(p) }
+        a.any_src(p)
     }
     fn src(&self, a: &App) -> Src {
         self.src_of(a, self.at)
@@ -986,14 +986,18 @@ impl App {
     }
     /// Shows one picture out of a list, which you can browse.
     pub fn show_list(&mut self, list: Vec<String>, p: &str) {
-        let at = list.iter().position(|x| x == p).unwrap_or(0);
+        // One that isn't in the list is shown by itself.
+        let (list, at) = match list.iter().position(|x| x == p) {
+            Some(i) => (list, i),
+            None => (vec![p.to_string()], 0),
+        };
         let t = self.t;
         self.sound(Sound::Open);
         self.open_box(Box::new(Viewer::new(list, at, t)), true);
     }
     /// Lets you choose which part of a picture shows on its tile.
     pub fn choose_part(&mut self, id_: &str, picture: &str) {
-        let src = if Path::new(picture).is_absolute() { Src::File(picture.into(), 0) } else { self.file_src(picture) };
+        let src = self.any_src(picture);
         let at = self.focal(id_);
         self.open(Crop { id: id_.into(), src, at, pull: None, free: (0.0, 0.0) });
     }

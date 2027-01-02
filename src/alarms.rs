@@ -31,6 +31,10 @@ pub fn long(secs: u32) -> String {
     }
     l.join(" ")
 }
+/// "25 min are over", "1 min is over"
+fn over(secs: u32) -> String {
+    format!("{} {} over", long(secs), if [1, 60, 3600].contains(&secs) { "is" } else { "are" })
+}
 /// What's left of it: "3:59", "1:02:10"
 pub fn left(secs: i64) -> String {
     let s = secs.max(0);
@@ -160,11 +164,7 @@ impl App {
     }
     fn ring_alarm(&mut self, a: Alarm) {
         let late = self.now - a.at > 90;
-        let name = if a.title.is_empty() {
-            if a.secs > 0 { format!("{} are over", long(a.secs)) } else { "It's time".into() }
-        } else {
-            capital(&a.title)
-        };
+        let name = if a.title.is_empty() { if a.secs > 0 { over(a.secs) } else { "It's time".into() } } else { capital(&a.title) };
         let about = if late {
             format!(
                 "That was {}, while the app wasn't running.",
@@ -175,7 +175,7 @@ impl App {
                 }
             )
         } else if a.secs > 0 && !a.title.is_empty() {
-            format!("Your {} are over.", long(a.secs))
+            format!("Your {}.", over(a.secs))
         } else if a.secs > 0 {
             "The timer you set.".into()
         } else {

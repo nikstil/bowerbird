@@ -9,11 +9,18 @@ use crate::{
     mockup::Art,
     pages::*,
     paintshop,
-    pics::{at_once, jpeg, png},
+    pics::{jpeg, png},
     sounds::Sound,
     ui::*,
 };
-use std::{path::Path, rc::Rc};
+use std::{
+    path::Path,
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering::Relaxed},
+    },
+};
 
 const PICK: u32 = 100;
 const CHOOSE: u32 = 1;
@@ -154,7 +161,7 @@ pub struct LabPage {
     file: Option<String>,
     /// The second of two dropped together, read after the first.
     next: Option<String>,
-    art: Option<Art>,
+    art: Option<Arc<Art>>,
     shown: Vec<(Rc<Pic>, String)>,
     second: Option<Rc<Pic>>,
     first: Option<Rc<Pic>>,
@@ -188,28 +195,37 @@ impl LabPage {
     }
     fn make(&mut self, a: &mut App) {
         self.shown.clear();
-        let Some(art) = &self.art else { return };
-        let show = |a: &mut App, art: &Art, said: &str| at_once(&a.g, &paintshop::pixels_of(art)).map(|p| (p, said.to_string()));
-        match self.name_on() {
-            "Notan view" => self.shown.extend(show(a, &notan(art), "")),
-            "Saturation map" => self.shown.extend(show(a, &saturation(art), "")),
-            "Temperature map" => self.shown.extend(show(a, &temperature(art), "")),
-            "Edge view" => self.shown.extend(show(a, &edges(art), "")),
-            "Crop suggestions" => {
-                for (name, x, y, w, h) in crops(art) {
-                    self.shown.extend(show(a, &cut(art, x, y, w, h), name));
-                }
-            }
-            "Before and after slider" => self.first = at_once(&a.g, &paintshop::pixels_of(art)),
-            _ => {}
+        let Some(art) = self.art.clone() else { return };
+        let on = self.name_on();
+        if on == "Before and after slider" {
+            self.first = paintshop::shown(a, &art);
+            return;
         }
+        if a.testing {
+            return self.take(a, made_of(on, &art));
+        }
+        // (Only for the picture and the view that are still open when it's done.)
+        let had = art.clone();
+        a.in_background(move || {
+            let l = made_of(on, &art);
+            Box::new(move |a: &mut App| {
+                a.with_view::<LabPage, _>(|v, a| {
+                    if v.name_on() == on && v.art.as_ref().is_some_and(|x| Arc::ptr_eq(x, &had)) {
+                        v.take(a, l);
+                    }
+                });
+            })
+        });
+    }
+    fn take(&mut self, a: &mut App, l: Vec<(Art, &'static str)>) {
+        self.shown = l.into_iter().filter_map(|(art, said)| Some((paintshop::shown(a, &art)?, said.to_string()))).collect();
     }
     fn load(&mut self, a: &mut App, path: &str) {
         read_for(a, self, path, 1600, Self::got);
     }
     fn got(&mut self, a: &mut App, path: String, art: Option<Art>) {
         let Some(art) = art else { return a.toasts.problem("That file can't be read as a picture.") };
-        self.art = Some(art);
+        self.art = Some(Arc::new(art));
         self.file = Some(path);
         self.make(a);
         if let Some(q) = self.next.take() {
@@ -267,12 +283,23 @@ impl LabPage {
                         files.iter().take(48).filter_map(|p| Some((paintshop::name_of(p), read_art(p, 500)?))).collect();
                     Box::new(move |a: &mut App| {
                         let pics: Vec<(String, Rc<Pic>)> =
-                            read.into_iter().filter_map(|(n, art)| Some((n, at_once(&a.g, &paintshop::pixels_of(&art))?))).collect();
+                            read.into_iter().filter_map(|(n, art)| Some((n, paintshop::shown(a, &art)?))).collect();
                         contact(a, &pics);
                     })
                 });
             }
         }
+    }
+}
+/// What a view makes of a picture.
+fn made_of(on: &str, art: &Art) -> Vec<(Art, &'static str)> {
+    match on {
+        "Notan view" => vec![(notan(art), "")],
+        "Saturation map" => vec![(saturation(art), "")],
+        "Temperature map" => vec![(temperature(art), "")],
+        "Edge view" => vec![(edges(art), "")],
+        "Crop suggestions" => crops(art).into_iter().map(|(name, x, y, w, h)| (cut(art, x, y, w, h), name)).collect(),
+        _ => vec![],
     }
 }
 fn done(a: &mut App, n: usize) {
@@ -284,10 +311,23 @@ fn done(a: &mut App, n: usize) {
     }
 }
 /// Reads each picture, does the work and counts what was written, all away from the screen.
-fn each_away(a: &mut App, files: Vec<String>, side: u32, work: impl Fn(&Art, &Path) -> bool + Send + 'static) {
+fn each_away(a: &mut App, files: Vec<String>, side: u32, work: impl Fn(&Art, &Path) -> bool + Send + Sync + 'static) {
     a.toasts.plain(format!("Working on {}…", amount(files.len(), "picture")));
     a.in_background(move || {
-        let n = files.iter().filter(|p| read_art(p, side).is_some_and(|art| work(&art, Path::new(p)))).count();
+        // Four at a time: each can take a few hundred megabytes while it's open.
+        let (next, n) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        std::thread::scope(|s| {
+            for _ in 0..files.len().min(4) {
+                s.spawn(|| {
+                    while let Some(p) = files.get(next.fetch_add(1, Relaxed)) {
+                        if read_art(p, side).is_some_and(|art| work(&art, Path::new(p))) {
+                            n.fetch_add(1, Relaxed);
+                        }
+                    }
+                });
+            }
+        });
+        let n = n.into_inner();
         Box::new(move |a: &mut App| done(a, n))
     });
 }
@@ -354,9 +394,7 @@ fn contact(a: &mut App, pics: &[(String, Rc<Pic>)]) {
     }
     let Ok(px) = a.g.paint_end(s) else { return };
     let px = crate::pics::Px { px, w, h };
-    if let Some(path) = png(&px).and_then(|b| paintshop::save_bytes(a, "Lab", "Contact sheet", "png", &b)) {
-        paintshop::kept(a, &path);
-    }
+    paintshop::keep_aside(a, "Lab", move || vec![("Contact sheet".into(), "png", png(&px))], paintshop::kept_all);
 }
 fn g_whole(a: &mut App, p: &Rc<Pic>, into: R) {
     a.g.whole(p, into, 1.0, (0.5, 0.5));
@@ -364,9 +402,6 @@ fn g_whole(a: &mut App, p: &Rc<Pic>, into: R) {
 impl View for LabPage {
     fn name(&self) -> &'static str {
         "lab"
-    }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
     }
     fn state(&self) -> String {
         format!("{}; {} shown", self.name_on(), self.shown.len())
@@ -386,7 +421,7 @@ impl View for LabPage {
         } else if self.name_on() == "Before and after slider" && self.first.is_some() {
             if let Some(p) = paths.first() {
                 read_for(a, self, p, 1600, |v, a, _, art| match art {
-                    Some(art) => v.second = at_once(&a.g, &paintshop::pixels_of(&art)),
+                    Some(art) => v.second = paintshop::shown(a, &art),
                     None => a.toasts.problem("That file can't be read as a picture."),
                 });
             }
@@ -477,7 +512,7 @@ impl View for LabPage {
             for (i, (p, name)) in self.shown.iter().enumerate() {
                 let cell = r(edge + (i % 3) as f32 * (cw + gap), y + (i / 3) as f32 * (ch + 40.0 * u + gap), cw, ch);
                 let key = id(("crop pick", i));
-                a.ui.row = 5 + (i / 3) as u32;
+                a.ui.row = 20 + (i / 3) as u32;
                 a.ui.put(&a.g, key, cell, Act::Tell(KEEP * 1000 + i as u32));
                 let shown = a.g.whole(p, cell, 1.0, (0.5, 0.5));
                 a.ring(key, shown, 6.0 * u);
@@ -501,25 +536,22 @@ impl View for LabPage {
             RUN => self.batch(a),
             KEEP => {
                 let Some(art) = &self.art else { return };
-                let made = match self.name_on() {
-                    "Notan view" => notan(art),
-                    "Saturation map" => saturation(art),
-                    "Temperature map" => temperature(art),
-                    _ => edges(art),
-                };
+                let (art, on) = (art.clone(), self.name_on());
                 let name =
                     format!("{} ({})", self.file.as_deref().map(paintshop::name_of).unwrap_or_default(), self.name_on().to_lowercase());
-                if let Some(path) = encode(&made, true).and_then(|b| paintshop::save_bytes(a, "Lab", &name, "png", &b)) {
-                    paintshop::kept(a, &path);
-                }
+                let work = move || made_of(on, &art).into_iter().map(|(m, _)| paintshop::art_file(name.clone(), &m)).collect();
+                paintshop::keep_aside(a, "Lab", work, paintshop::kept_all);
             }
             k if k >= KEEP * 1000 => {
                 let (Some(art), i) = (&self.art, (k - KEEP * 1000) as usize) else { return };
-                let Some((name, x, y, w, h)) = crops(art).get(i).copied() else { return };
-                let title = format!("{} ({name})", self.file.as_deref().map(paintshop::name_of).unwrap_or_default());
-                if let Some(path) = encode(&cut(art, x, y, w, h), false).and_then(|b| paintshop::save_bytes(a, "Lab", &title, "jpg", &b)) {
-                    paintshop::kept(a, &path);
-                }
+                let (art, base) = (art.clone(), self.file.as_deref().map(paintshop::name_of).unwrap_or_default());
+                let work = move || {
+                    let one = crops(&art).get(i).copied();
+                    one.map(|(name, x, y, w, h)| (format!("{base} ({name})"), "jpg", encode(&cut(&art, x, y, w, h), false)))
+                        .into_iter()
+                        .collect()
+                };
+                paintshop::keep_aside(a, "Lab", work, paintshop::kept_all);
             }
             k if k >= PICK => {
                 self.on = (k - PICK) as usize % LABS.len();

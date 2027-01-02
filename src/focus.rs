@@ -577,9 +577,6 @@ impl View for FocusPage {
     fn name(&self) -> &'static str {
         "focus"
     }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
-    }
     fn changed(&mut self, a: &mut App) {
         if self.begun {
             self.fill(a);
@@ -847,7 +844,7 @@ impl FocusPage {
             let n = run.map_or(0, |r| r.6);
             let mut said = if name.is_empty() { "Well done".to_string() } else { format!("for {name}") };
             if n > 0 {
-                said += &format!("\\n{} ticked off", amount(n, "to-do"));
+                said += &format!("\n{} ticked off", amount(n, "to-do"));
             }
             a.g.text(&said, cx - room / 2.0, cy + d * 0.1, small.lines(3), room, white(0.86));
             return;

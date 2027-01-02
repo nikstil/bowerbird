@@ -17,22 +17,47 @@ pub const MONTHS: [&str; 12] =
     ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 pub const WEEKDAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
-/// Writes beside it first, so a file is never half there.
+/// Writes a file and waits until the disk really has it.
+pub fn write_through(p: &std::path::Path, b: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut f = std::fs::File::create(p)?;
+    f.write_all(b)?;
+    f.sync_data()
+}
+/// Writes beside it first and all the way to the disk, so a file is never half there, not even after a power cut.
 pub fn put_file(p: &std::path::Path, b: &[u8]) -> std::io::Result<()> {
     if let Some(d) = p.parent() {
         std::fs::create_dir_all(d)?;
     }
     let mut new = p.as_os_str().to_os_string();
     new.push(".new");
-    std::fs::write(&new, b)?;
+    write_through(new.as_ref(), b)?;
     std::fs::rename(&new, p)
 }
-/// Keeps something in a small file of its own.
+/// The same for what matters most, with a spare beside it: the file as it was before, if that one was whole.
+pub fn put_with_spare(p: &std::path::Path, b: &[u8], whole: bool) -> std::io::Result<()> {
+    if let Some(d) = p.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    let new = p.with_extension("new");
+    write_through(&new, b)?;
+    if whole {
+        let _ = std::fs::rename(p, p.with_extension("bak"));
+    }
+    std::fs::rename(&new, p)
+}
+/// Whether what's in a file can be read at all.
+pub fn is_whole(p: &std::path::Path) -> bool {
+    std::fs::read(p).is_ok_and(|b| serde_json::from_slice::<serde::de::IgnoredAny>(&b).is_ok())
+}
+/// Keeps something in a small file of its own. It's written on the side (see later.rs).
 pub fn keep_in<T: serde::Serialize + ?Sized>(p: &std::path::Path, what: &T) -> std::io::Result<()> {
-    put_file(p, &serde_json::to_vec(what)?)
+    let (to, b) = (p.to_path_buf(), serde_json::to_vec(what)?);
+    crate::later::write(p, move || put_file(&to, &b))
 }
 /// What was kept in a small file. One that can't be understood is set aside, so it isn't written over.
 pub fn kept_in<T: serde::de::DeserializeOwned + Default>(p: &std::path::Path) -> T {
+    crate::later::settle(Some(p));
     let Ok(b) = std::fs::read(p) else { return T::default() };
     serde_json::from_slice(&b).unwrap_or_else(|_| {
         let _ = std::fs::rename(p, p.with_extension("damaged"));
@@ -146,6 +171,15 @@ pub fn long_date(t: i64) -> String {
 pub fn iso(t: i64) -> String {
     let (y, m, d) = civil(t);
     format!("{y}-{m:02}-{d:02}")
+}
+/// "2026-12-24 09.05", for the name of a file. It's the same whichever way Windows shows the time, so the names stay in order.
+pub fn stamp(t: i64) -> String {
+    let s = t.rem_euclid(DAY);
+    format!("{} {:02}.{:02}", iso(t), s / 3600, s / 60 % 60)
+}
+/// Whether that's what this is, and nothing else.
+pub fn is_stamp(t: &str) -> bool {
+    t.len() == 16 && t.chars().zip("0000-00-00 00.00".chars()).all(|(a, b)| if b == '0' { a.is_ascii_digit() } else { a == b })
 }
 pub fn time_ago(t: i64, now: i64) -> String {
     let days = days_between(t, now).max(0);
@@ -573,6 +607,91 @@ pub fn natural(a: &str, b: &str) -> std::cmp::Ordering {
                 y.next();
             }
         }
+    }
+}
+
+/// Fills a picture row by row, several rows at a time.
+pub fn by_rows(px: &mut [u8], wide: usize, f: impl Fn(usize, &mut [u8]) + Sync) {
+    let high = px.len() / wide.max(1);
+    let parts = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 12).min(high / 24 + 1);
+    let rows = high.div_ceil(parts).max(1);
+    std::thread::scope(|s| {
+        for (n, part) in px.chunks_mut(rows * wide).enumerate() {
+            let f = &f;
+            let mut work = move || part.chunks_exact_mut(wide).enumerate().for_each(|(y, row)| f(n * rows + y, row));
+            if parts == 1 {
+                work();
+            } else {
+                s.spawn(work);
+            }
+        }
+    });
+}
+/// Makes a number from something, several times as fast as the usual way. Hundreds of them are needed for every picture. Each step takes in
+/// eight bytes, multiplies them to twice the width and folds both halves together, so every bit counts.
+#[derive(Default, Clone)]
+pub struct Quick(u64);
+impl Quick {
+    fn take(&mut self, x: u64) {
+        let all = u128::from(self.0 ^ x ^ 0x9e37_79b9_7f4a_7c15) * 0xa076_1d64_78bd_642f_u128;
+        self.0 = (all as u64) ^ ((all >> 64) as u64);
+    }
+}
+impl std::hash::Hasher for Quick {
+    fn write(&mut self, bytes: &[u8]) {
+        let (all, rest) = bytes.as_chunks::<8>();
+        all.iter().for_each(|b| self.take(u64::from_le_bytes(*b)));
+        if !rest.is_empty() {
+            let mut last = [0u8; 8];
+            last[..rest.len()].copy_from_slice(rest);
+            // (How many there were counts too.)
+            self.take(u64::from_le_bytes(last) ^ (rest.len() as u64) << 56);
+        }
+    }
+    fn write_u8(&mut self, x: u8) {
+        self.take(u64::from(x));
+    }
+    fn write_u16(&mut self, x: u16) {
+        self.take(u64::from(x));
+    }
+    fn write_u32(&mut self, x: u32) {
+        self.take(u64::from(x));
+    }
+    fn write_u64(&mut self, x: u64) {
+        self.take(x);
+    }
+    fn write_usize(&mut self, x: usize) {
+        self.take(x as u64);
+    }
+    fn finish(&self) -> u64 {
+        // Once more, so the first and the last bits are as good as the others.
+        let all = u128::from(self.0 ^ 0xe703_7ed1_a0b4_28db) * 0x8ebc_6af0_9c88_c6e3_u128;
+        (all as u64) ^ ((all >> 64) as u64)
+    }
+}
+/// A map that's asked many times for every picture.
+pub type QuickMap<K, V> = std::collections::HashMap<K, V, std::hash::BuildHasherDefault<Quick>>;
+
+/// Something that takes a while to work out: kept until what it depends on, its key, is something else.
+pub struct Worked<K, V>(std::cell::RefCell<Option<(K, std::rc::Rc<V>)>>);
+impl<K: PartialEq, V> Worked<K, V> {
+    pub const fn new() -> Worked<K, V> {
+        Worked(std::cell::RefCell::new(None))
+    }
+    pub fn get(&self, key: K, make: impl FnOnce() -> V) -> std::rc::Rc<V> {
+        if let Some((k, v)) = &*self.0.borrow()
+            && *k == key
+        {
+            return v.clone();
+        }
+        let v = std::rc::Rc::new(make());
+        *self.0.borrow_mut() = Some((key, v.clone()));
+        v
+    }
+}
+impl<K: PartialEq, V> Default for Worked<K, V> {
+    fn default() -> Self {
+        Worked::new()
     }
 }
 

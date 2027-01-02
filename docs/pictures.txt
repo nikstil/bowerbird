@@ -1,0 +1,32 @@
+# The pictures on the front page, on the made-up notes.
+time 2026-11-14 19:40
+home
+wait 3
+settle
+shot shots/home.png
+tab World
+settle
+wait 1
+settle
+shot shots/world.png
+home
+settle
+fine on
+tool flyover
+settle
+wait 1
+settle
+turn 500 0
+settle
+turn 500 0
+settle
+wait 1
+settle
+shot shots/flight.png
+key Esc
+settle
+tool sounds
+settle
+wait 1
+settle
+shot shots/sounds.png

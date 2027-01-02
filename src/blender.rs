@@ -4,6 +4,7 @@ use crate::{app::*, base::*, gfx::*, pages::Body, pages::Choice, pics::Size, pic
 use std::{
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
+    rc::Rc,
     sync::{Arc, Mutex},
 };
 
@@ -85,7 +86,7 @@ pub fn free_name(dir: &Path, name: &str, end: &str) -> PathBuf {
 }
 
 fn key_of(file: &str) -> String {
-    format!("{:016x}", id(("blender file", file.to_lowercase())))
+    format!("{:016x}", kept_id(("blender file", file.to_lowercase())))
 }
 
 /// Runs Blender on a thread and keeps the job up to date from what it says.
@@ -224,7 +225,7 @@ impl App {
                     let each = p.next().and_then(|n| n.parse().ok()).unwrap_or(0.0);
                     let frames = p.next().and_then(|n| n.parse().ok()).unwrap_or(1);
                     let about = p.next().unwrap_or("").to_string();
-                    let mut all = self.guesses();
+                    let mut all: Vec<Guess> = crate::base::kept_in(&self.data.join("blender").join("guesses.json"));
                     all.retain(|g| g.file != job.file);
                     all.insert(0, Guess { file: job.file.clone(), each, frames, about, at: self.now });
                     all.truncate(20);
@@ -236,14 +237,26 @@ impl App {
         }
         self.ui.moving = true;
     }
-    pub fn guesses(&self) -> Vec<Guess> {
-        crate::base::kept_in(&self.data.join("blender").join("guesses.json"))
+    /// What was read from the disk is read again every second, and when Blender has finished something.
+    fn moment(&self) -> (PathBuf, i64, Option<bool>) {
+        (self.data.clone(), self.t as i64, self.blender_job().map(|j| j.end.is_some()))
     }
-    pub fn materials_of(&self, file: &str) -> Vec<Material> {
-        let dir = self.data.join("blender").join("materials").join(key_of(&file.replace('/', "\\")));
-        let list: Vec<Material> =
-            std::fs::read(dir.join("list.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        list.into_iter().map(|m| Material { picture: dir.join(&m.picture).to_string_lossy().into_owned(), name: m.name }).collect()
+    pub fn guesses(&self) -> Rc<Vec<Guess>> {
+        type Known = Worked<(PathBuf, i64, Option<bool>), Vec<Guess>>;
+        thread_local!(static KNOWN: Known = const { Known::new() });
+        KNOWN.with(|k| k.get(self.moment(), || crate::base::kept_in(&self.data.join("blender").join("guesses.json"))))
+    }
+    pub fn materials_of(&self, file: &str) -> Rc<Vec<Material>> {
+        type Known = Worked<((PathBuf, i64, Option<bool>), String), Vec<Material>>;
+        thread_local!(static KNOWN: Known = const { Known::new() });
+        KNOWN.with(|k| {
+            k.get((self.moment(), file.to_string()), || {
+                let dir = self.data.join("blender").join("materials").join(key_of(&file.replace('/', "\\")));
+                let list: Vec<Material> =
+                    std::fs::read(dir.join("list.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+                list.into_iter().map(|m| Material { picture: dir.join(&m.picture).to_string_lossy().into_owned(), name: m.name }).collect()
+            })
+        })
     }
     pub fn open_blender(&mut self, tab: Kind) {
         self.s.add("blender");
@@ -325,9 +338,6 @@ impl BlenderPage {
 impl View for BlenderPage {
     fn name(&self) -> &'static str {
         "blender"
-    }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
     }
     fn state(&self) -> String {
         format!("{:?}", self.tab)
@@ -475,7 +485,7 @@ impl View for BlenderPage {
     }
     fn press(&mut self, a: &mut App, n: u32) {
         if n >= 100 {
-            if let Some(m) = self.shelf.clone().and_then(|f| a.materials_of(&f).into_iter().nth((n - 100) as usize)) {
+            if let Some(m) = self.shelf.clone().and_then(|f| a.materials_of(&f).get((n - 100) as usize).cloned()) {
                 a.show_picture(&m.picture);
             }
         } else if let Some(t) = TABS.get(n as usize) {

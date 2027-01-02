@@ -159,9 +159,6 @@ impl View for Guide {
     fn name(&self) -> &'static str {
         "guide"
     }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
-    }
     fn state(&self) -> String {
         format!("step {} of {}: {}", self.at + 1, STEPS.len(), STEPS[self.at].title)
     }

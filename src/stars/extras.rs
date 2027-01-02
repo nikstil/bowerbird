@@ -361,7 +361,7 @@ impl SkyPage {
                     let from = a.undos.len();
                     let n = l.iter().filter(|p| a.link_to(p, to)).count();
                     if n > 0 {
-                        a.as_one(from, format!("{} linked with {}", amount(n, "note"), stem(to)));
+                        a.as_one(from, if n == 1 { "The link is gone again." } else { "The links are gone again." });
                         a.toasts.take_back();
                         a.toasts.with(
                             "link-2",
@@ -384,7 +384,7 @@ impl SkyPage {
                     if n == 0 {
                         return Err("All of them have that tag already.".into());
                     }
-                    a.as_one(from, format!("#{t} added to {}", amount(n, "note")));
+                    a.as_one(from, format!("#{t} is off again."));
                     a.toasts.take_back();
                     a.toasts.with("tag", format!("{} got #{t}. Ctrl+Z takes it back.", amount(n, "note")), act(|a| a.undo()));
                     a.with_view::<SkyPage, _>(|v, _| v.extras.picked.clear());

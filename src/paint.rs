@@ -558,7 +558,6 @@ fn aurora(s: &mut Sheet, [night, dark, light, glow]: Palette, rand: &mut Rand) {
     });
 }
 
-/// The sun or the moon low over a calm sea, between two headlands. For Welcome, in the colours of the time of day.
 /// A city in the rain, with a citadel floating by.
 fn city(s: &mut Sheet, [night, dark, light, glow]: Palette, rand: &mut Rand) {
     let (w, h) = (s.w, s.h);
@@ -656,6 +655,7 @@ fn city(s: &mut Sheet, [night, dark, light, glow]: Palette, rand: &mut Rand) {
     }
 }
 
+/// The sun or the moon low over a calm sea, between two headlands. For Welcome, in the colours of the time of day.
 fn horizon(s: &mut Sheet, [night, dark, light, glow]: Palette, rand: &mut Rand) {
     let (w, h) = (s.w, s.h);
     let sea = (h * 0.7).round();

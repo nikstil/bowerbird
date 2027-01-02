@@ -117,7 +117,7 @@ impl App {
             }
         });
         let t = s.text.clone();
-        o.add("copy", "Copy", move |a| a.copy_text(&t, "Copied."));
+        o.add("copy", "Copy", move |a| a.copy_text(&t, "it"));
         o.add("trash-2", "Throw it away", move |a| a.throw_sticky(at));
         self.open(o);
     }

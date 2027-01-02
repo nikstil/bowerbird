@@ -223,7 +223,7 @@ fn inline(s: &str) -> Vec<Mark> {
 }
 
 impl Editor {
-    pub fn new(raw: &str, body: usize, line: usize) -> Editor {
+    pub fn new(raw: &str, line: usize) -> Editor {
         let crlf = raw.contains("\r\n");
         let text = raw.replace("\r\n", "\n");
         let mut f = Field::new(&text, "", true);
@@ -236,7 +236,6 @@ impl Editor {
             at += l.len() + 1;
         }
         f.set(at, false);
-        let _ = body;
         Editor {
             f,
             calm: None,
@@ -413,7 +412,7 @@ impl Editor {
             return;
         }
         let line = self.line();
-        let e = Editor::new(&n.text, 0, line);
+        let e = Editor::new(&n.text, line);
         self.disk = e.disk;
         self.f.text = e.f.text;
         self.f.set(e.f.at, false);
@@ -1047,7 +1046,7 @@ impl Editor {
     }
     fn paste(&mut self, a: &mut App, path: &str, cleaned: bool) {
         if let Some(b) = a.os.paste_picture() {
-            let name = format!("Pasted {} {}.png", iso(a.now), clock(a.now).replace(':', "."));
+            let name = format!("Pasted {}.png", stamp(a.now));
             if let Some(p) = a.put_in(&b, &name, stem(path)) {
                 self.insert_line(a, &format!("![[{}]]", last(&p)));
             }
@@ -1264,7 +1263,7 @@ impl Editor {
         }
         true
     }
-    pub fn mouse(&mut self, a: &mut App, path: &str, m: Mouse) -> bool {
+    pub fn mouse(&mut self, a: &mut App, m: Mouse) -> bool {
         let at = self.scroll.at;
         if self.lines.is_empty() {
             return false;
@@ -1297,7 +1296,6 @@ impl Editor {
                         self.f.at = e;
                     }
                 }
-                let _ = path;
                 true
             }
             Mouse::Move(x, y) => {
@@ -1493,14 +1491,14 @@ mod tests {
     }
     #[test]
     fn room() {
-        let mut e = Editor::new("A\n\n## One\n\n## Two\n\n", 0, 0);
+        let mut e = Editor::new("A\n\n## One\n\n## Two\n\n", 0);
         e.make_room(3);
         assert_eq!(e.f.text, "A\n\n## One\n\n\n\n## Two\n\n".replace("\n\n\n\n", "\n\n\n\n"));
         assert_eq!(&e.f.text[..e.f.at], "A\n\n## One\n\n");
-        let mut e = Editor::new("Hi\n", 0, 0);
+        let mut e = Editor::new("Hi\n", 0);
         e.make_room(usize::MAX);
         assert_eq!((e.f.text.as_str(), e.f.at), ("Hi\n\n", 4));
-        let mut e = Editor::new("## Next\n\n- [ ] \n\n## Notes\n", 0, 0);
+        let mut e = Editor::new("## Next\n\n- [ ] \n\n## Notes\n", 0);
         e.make_room(1);
         assert_eq!(&e.f.text[..e.f.at], "## Next\n\n- [ ] ");
     }

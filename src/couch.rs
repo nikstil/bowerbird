@@ -248,9 +248,6 @@ impl View for CouchPage {
     fn name(&self) -> &'static str {
         "couch"
     }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
-    }
     fn state(&self) -> String {
         format!("couch mode {}", if ON.load(Relaxed) { "on" } else { "off" })
     }

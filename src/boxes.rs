@@ -333,7 +333,7 @@ impl View for Form {
                 let b = r(x + cx, y + cy, *cw, 38.0 * k);
                 a.ui.row = row;
                 let on = c.on == Some(i);
-                a.ui.put(&a.g, key, b, Act::Tell(1000 + (n * 100 + i) as u32)).first = on;
+                a.ui.put(&a.g, key, b, Act::Tell(1000 + (n * 10_000 + i) as u32)).first = on;
                 let hot = a.ui.hot(key);
                 a.g.block(b, b.h, if on { white(0.95) } else { white(if hot { 0.2 } else { 0.11 }) });
                 let ink = if on { INK } else { white(1.0) };
@@ -387,7 +387,7 @@ impl View for Form {
                 a.close(false);
             }
             n if n >= 1000 => {
-                let (c, i) = ((n as usize - 1000) / 100, (n as usize - 1000) % 100);
+                let (c, i) = ((n as usize - 1000) / 10_000, (n as usize - 1000) % 10_000);
                 let c = &mut self.chips[c];
                 c.on = if c.on == Some(i) && !c.must { None } else { Some(i) };
             }
@@ -889,9 +889,6 @@ impl View for Options {
     }
     fn name(&self) -> &'static str {
         "options"
-    }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
     }
     fn sort(&self) -> Sort {
         Sort::Menu

@@ -1,6 +1,6 @@
 //! The page with everything there is to earn in a game.
 use super::*;
-use crate::{app::*, gfx::*, pages::*, sounds::Sound, things::Thing, ui::*};
+use crate::{app::*, base::Worked, gfx::*, pages::*, sounds::Sound, things::Thing, ui::*};
 use std::{collections::HashSet, rc::Rc};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -12,6 +12,8 @@ enum Only {
 pub struct CupsPage {
     game: Rc<Thing>,
     cups: Arc<Cups>,
+    /// The ones that are shown, in order.
+    list: Worked<(Only, usize, usize), Vec<Cup>>,
     only: Only,
     /// The secret ones you wanted to see anyway.
     seen: HashSet<String>,
@@ -39,6 +41,7 @@ impl App {
         self.page(CupsPage {
             game: t.clone(),
             cups,
+            list: Worked::new(),
             only: Only::All,
             seen: HashSet::new(),
             want,
@@ -49,7 +52,10 @@ impl App {
     }
 }
 impl CupsPage {
-    fn shown(&self) -> Vec<Cup> {
+    fn shown(&self) -> Rc<Vec<Cup>> {
+        self.list.get((self.only, Arc::as_ptr(&self.cups) as usize, self.cups.all.len()), || self.pick())
+    }
+    fn pick(&self) -> Vec<Cup> {
         let mut l: Vec<&Cup> = vec![];
         if self.only != Only::Next {
             l.extend(self.cups.latest());
@@ -178,7 +184,7 @@ impl View for CupsPage {
             100.. => {
                 let menu = n >= 10_000;
                 let i = if menu { n - 10_000 } else { n - 100 } as usize;
-                let Some(c) = self.shown().into_iter().nth(i) else { return };
+                let Some(c) = self.shown().get(i).cloned() else { return };
                 if self.secret(&c) {
                     self.seen.insert(c.id.clone());
                     self.gleam = Some((key(&c), a.t));

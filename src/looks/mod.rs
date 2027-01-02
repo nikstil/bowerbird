@@ -204,7 +204,18 @@ pub fn back_of(s: &str) -> Option<Src> {
         let kind = PAINTINGS.iter().find(|k| **k == kind)?;
         return Some(Src::Paint(kind, "Look".into(), n.parse().ok()));
     }
-    let time = std::fs::metadata(s).ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64;
+    let look = || Some(std::fs::metadata(s).ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64);
+    // (It's asked for with every picture, and a file somewhere else can take its time.)
+    type Seen = std::collections::BTreeMap<String, (std::time::Instant, Option<i64>)>;
+    thread_local!(static SEEN: std::cell::RefCell<Seen> = const { std::cell::RefCell::new(Seen::new()) });
+    let time = SEEN.with_borrow_mut(|l| match l.get(s) {
+        Some((at, t)) if at.elapsed().as_secs() < 2 && t.is_some() => *t,
+        _ => {
+            let t = look();
+            l.insert(s.into(), (std::time::Instant::now(), t));
+            t
+        }
+    })?;
     Some(Src::File(s.into(), time))
 }
 pub const PAINTINGS: [&str; 15] = [

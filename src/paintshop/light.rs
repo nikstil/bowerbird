@@ -54,7 +54,7 @@ fn far(p: [f32; 3], head: bool) -> f32 {
 }
 /// The shape under the two lights, on a dark ground.
 pub fn lit(size: u32, head: bool, lights: [(usize, f32); 2], base: [u8; 3]) -> Art {
-    let mut px = Vec::with_capacity((size * size * 4) as usize);
+    let mut px = vec![255; (size * size * 4) as usize];
     let dirs = lights.map(|(_, deg)| {
         let (s, c) = deg.to_radians().sin_cos();
         let v = [s * 0.86, c * 0.86, 0.5];
@@ -63,8 +63,8 @@ pub fn lit(size: u32, head: bool, lights: [(usize, f32); 2], base: [u8; 3]) -> A
     });
     let tone = |v: u8| (v as f32 / 255.0).powf(2.2);
     let albedo = [tone(base[0]), tone(base[1]), tone(base[2])];
-    for y in 0..size {
-        for x in 0..size {
+    crate::base::by_rows(&mut px, size as usize * 4, |y, row| {
+        for (x, to) in row.chunks_exact_mut(4).enumerate() {
             let (u, v) = ((x as f32 + 0.5) / size as f32 * 2.4 - 1.2, 1.2 - (y as f32 + 0.5) / size as f32 * 2.4);
             let mut z = 2.0;
             let mut hit = None;
@@ -123,10 +123,9 @@ pub fn lit(size: u32, head: bool, lights: [(usize, f32); 2], base: [u8; 3]) -> A
                     sum
                 }
             };
-            px.extend(c.map(|v: f32| (v.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0 + 0.5) as u8));
-            px.push(255);
+            to[..3].copy_from_slice(&c.map(|v: f32| (v.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0 + 0.5) as u8));
         }
-    }
+    });
     Art { w: size, h: size, px }
 }
 
@@ -264,7 +263,7 @@ impl LightPage {
         }
         if let Some((art, what)) = self.working.as_ref().and_then(|r| r.try_recv().ok()) {
             self.working = None;
-            self.pic = at_once(&a.g, &pixels_of(&art));
+            self.pic = shown(a, &art);
             self.art = Some(art);
             self.asked = what;
         }
@@ -281,7 +280,7 @@ impl LightPage {
         }
         if a.testing {
             let art = lit(size, head, lights, base);
-            self.pic = at_once(&a.g, &pixels_of(&art));
+            self.pic = shown(a, &art);
             self.art = Some(art);
             self.asked = want;
             return;
@@ -349,9 +348,6 @@ impl View for LightPage {
             Which::Skin => "skin",
             Which::Pose => "pose",
         }
-    }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
     }
     fn state(&self) -> String {
         match self.which {
@@ -519,22 +515,19 @@ impl View for LightPage {
             (Which::Skin, n) if n >= COPY => {
                 let c = skin_tones(SKINS[self.skin].1, LIGHTS[self.light.max(1)].1)[(n - COPY) as usize % 6].1;
                 let t = format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2]);
-                a.copy_text(&t, "Copied");
+                a.copy_text(&t, &t);
             }
             (Which::Ball, n) if n >= STEP => self.lights = SETUPS[(n - STEP) as usize % SETUPS.len()].1,
             (Which::Skin, n) if n >= STEP + 20 => self.light = (n - STEP - 20) as usize % LIGHTS.len(),
             (Which::Skin, n) if n >= STEP => self.skin = (n - STEP) as usize % SKINS.len(),
             (Which::Pose, n) if n >= STEP => self.angles = POSES[(n - STEP) as usize % POSES.len()].1,
             (_, KEEP) => {
-                let art = match self.which {
-                    Which::Pose => Some(figure_art(&self.angles)),
-                    _ => self.art.clone(),
+                let (pose, angles, art, name) = (self.which == Which::Pose, self.angles, self.art.clone(), self.name());
+                let work = move || {
+                    let art = if pose { Some(figure_art(&angles)) } else { art };
+                    art.map(|art| art_file(name.into(), &art)).into_iter().collect()
                 };
-                if let Some(art) = art
-                    && let Some(p) = save_art(a, "Painting helpers", self.name(), &art)
-                {
-                    kept(a, &p);
-                }
+                keep_aside(a, "Painting helpers", work, kept_all);
             }
             _ => {}
         }

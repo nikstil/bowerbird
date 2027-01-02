@@ -264,9 +264,6 @@ impl View for WherePage {
     fn name(&self) -> &'static str {
         "whereami"
     }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
-    }
     fn hints(&self, _a: &App) -> Vec<(Cap, &'static str)> {
         vec![(Cap::Open, "Write a line"), (Cap::Back, "Back")]
     }

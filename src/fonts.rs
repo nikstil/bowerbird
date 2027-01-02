@@ -295,7 +295,8 @@ fn one(set: &IDWriteFontCollection, i: u32, home: &str) -> Option<Family> {
 }
 pub fn read() -> Vec<Family> {
     unsafe {
-        let Ok(dw) = DWriteCreateFactory::<IDWriteFactory>(DWRITE_FACTORY_TYPE_SHARED) else { return vec![] };
+        // (One of its own: while the shared one reads hundreds of fonts, all other text has to wait.)
+        let Ok(dw) = DWriteCreateFactory::<IDWriteFactory>(DWRITE_FACTORY_TYPE_ISOLATED) else { return vec![] };
         let mut set = None;
         if dw.GetSystemFontCollection(&mut set, true).is_err() {
             return vec![];
@@ -392,7 +393,9 @@ impl App {
         let is = if which.is_some() { "are" } else { "is" };
         let style = if cut == Cut::default() { String::new() } else { format!(" {}", cut.said()) };
         let said = if own { format!("{what} {is} in the app's own font again.") } else { format!("{what} {is} in {name}{style} now.") };
-        self.undo_with(said, move |a| {
+        self.toasts.hurry(self.t);
+        self.toasts.with("type", format!("{said} Ctrl+Z undoes it."), act(|a| a.undo()));
+        self.undo_with("The fonts are as they were.".into(), move |a| {
             a.s.style = was.clone();
             a.style_changed();
             true
@@ -461,6 +464,8 @@ fn field_id(i: usize) -> u64 {
 }
 #[derive(Default)]
 struct FontList {
+    /// Fonts whose letters were read from their files already.
+    ready: std::collections::HashSet<usize>,
     fields: [Field; 2],
     boxes: [R; 2],
     on: Option<usize>,
@@ -534,9 +539,6 @@ impl FontList {
 impl View for FontList {
     fn name(&self) -> &'static str {
         "fonts"
-    }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
     }
     fn typing(&self) -> bool {
         self.on.is_some()
@@ -665,11 +667,16 @@ impl View for FontList {
         self.body.begin(a, y);
         let words = a.font_words();
         let small = font(a.m(12.0, 15.5));
+        // A font that wasn't used yet has to be read from its file first. Only a few in each picture, so nothing stops.
+        let (began, mut late) = (std::time::Instant::now(), false);
         for (i, n) in self.shown.iter().enumerate() {
             let f = &list[*n];
             let b = r(edge + (i % cols) as f32 * (cw + gap), y + 2.0 * u + (i / cols) as f32 * (ch + gap) - at, cw, ch);
             let key = card_id(&f.name);
             self.body.at(key, b.y - y + at, b.bottom() - y + at);
+            if i > 0 && !self.body.near(a, key, b.y - y + at, b.bottom() - y + at) {
+                continue;
+            }
             a.ui.row = row0 + (i / cols) as u32;
             {
                 let s = a.ui.put(&a.g, key, b, Act::Tell(1000 + *n as u32));
@@ -683,19 +690,25 @@ impl View for FontList {
             a.g.glass(b, rad, mix(GLASS, GLASS_HOT, hot), 0.1 + 0.2 * hot);
             let signs = f.kind == Kind::Symbols;
             let lacks = !signs && !f.writes(&words);
-            let shown = if signs { f.signs(24) } else { words.clone() };
-            let t = font(big).family(a.g.family(&f.name));
-            let v = a.g.words(&shown, t, 20000.0);
-            let q = r(b.x + 22.0 * u, b.y + 10.0 * u, b.w - 44.0 * u, line);
-            let ty = q.y + (line - v.h) / 2.0;
-            let ink = white(if lacks { 0.4 } else { 0.98 });
-            if v.w > q.w {
-                a.g.soft_clip(r(b.x + 4.0 * u, b.y + 2.0 * u, b.w - 8.0 * u, line + 14.0 * u), [0.0, 0.0, 70.0 * u, 0.0]);
-                a.g.say(&v, q.x, ty, ink);
-                a.g.unsoft();
-            } else {
-                a.g.say(&v, q.x, ty, ink);
+            let ready = self.ready.contains(n) || a.testing || began.elapsed().as_secs_f32() < 0.003;
+            if ready {
+                let shown = if signs { f.signs(24) } else { words.clone() };
+                let t = font(big).family(a.g.family(&f.name));
+                let v = a.g.words(&shown, t, 20000.0);
+                let come = if self.ready.insert(*n) && !a.testing { 0.0 } else { 1.0 };
+                let come = a.ui.ease_from(key ^ 9, come, 1.0, 0.16);
+                let q = r(b.x + 22.0 * u, b.y + 10.0 * u, b.w - 44.0 * u, line);
+                let ty = q.y + (line - v.h) / 2.0;
+                let ink = white(if lacks { 0.4 } else { 0.98 } * come);
+                if v.w > q.w {
+                    a.g.soft_clip(r(b.x + 4.0 * u, b.y + 2.0 * u, b.w - 8.0 * u, line + 14.0 * u), [0.0, 0.0, 70.0 * u, 0.0]);
+                    a.g.say(&v, q.x, ty, ink);
+                    a.g.unsoft();
+                } else {
+                    a.g.say(&v, q.x, ty, ink);
+                }
             }
+            late |= !ready;
             let ny = b.bottom() - 15.0 * u - small.size * 1.33;
             let more = if lacks {
                 "Lacks some of these letters".to_string()
@@ -718,6 +731,9 @@ impl View for FontList {
             }
             a.g.text(&f.name, nx, ny, small.weight(600), (b.right() - 22.0 * u - mw - nx).max(40.0 * u), white(0.92));
             a.ring(key, b, rad);
+        }
+        if late {
+            a.ui.moving = true;
         }
         let l = self.hints(a);
         self.body.end(a, &l);

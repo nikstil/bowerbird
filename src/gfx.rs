@@ -1,6 +1,6 @@
 //! Drawing. Direct3D blends the big background in one go, Direct2D and DirectWrite draw everything on top of it.
 #![allow(unsafe_op_in_unsafe_fn)]
-use crate::base::Within;
+use crate::base::{QuickMap, Within};
 use crate::icons::ICONS;
 use std::{
     cell::RefCell,
@@ -21,8 +21,17 @@ use windows_numerics::{Matrix3x2, Vector2};
 
 #[path = "ground.rs"]
 pub mod ground;
+#[path = "letters.rs"]
+mod letters;
+#[cfg(feature = "measure")]
+#[path = "prims.rs"]
+mod prims;
 #[path = "shards.rs"]
 pub mod shards;
+#[path = "signs.rs"]
+mod signs;
+#[path = "still.rs"]
+mod still;
 
 pub type Colour = [f32; 4];
 pub const NIGHT: [f32; 3] = [6.0 / 255.0, 10.0 / 255.0, 18.0 / 255.0];
@@ -400,7 +409,7 @@ impl Row {
 }
 /// A number that stands for a row of colours, to find it again.
 fn look_of(stops: &[(f32, Colour)]) -> u64 {
-    let mut h = std::hash::DefaultHasher::new();
+    let mut h = crate::base::Quick::default();
     for (at, c) in stops {
         at.to_bits().hash(&mut h);
         for v in c {
@@ -525,28 +534,34 @@ pub struct Gfx {
     cuts: [Cut; 3],
     /// How large text usually is in this window.
     pub normal: f32,
-    formats: RefCell<HashMap<u64, IDWriteTextFormat>>,
+    formats: RefCell<QuickMap<u64, IDWriteTextFormat>>,
     families: RefCell<Vec<HSTRING>>,
-    texts: RefCell<HashMap<u64, Kept>>,
+    texts: RefCell<QuickMap<u64, Kept>>,
     /// What draws the note maps, with the shapes that stay on the chip. None inside: this chip can't.
     bench: RefCell<Option<Option<shards::Bench>>>,
     camera: RefCell<Option<ground::Camera>>,
+    /// Letters as small pictures. None inside: this computer can't.
+    stamps: RefCell<Option<Option<letters::Letters>>>,
+    /// Icons as ready-made masks. None inside: this computer can't.
+    signs: RefCell<Option<Option<signs::Signs>>>,
+    /// Parts that stay as they are for a while.
+    stays: RefCell<still::Still>,
     /// How many layers are open, and whether something else than the screen is drawn on.
     layers: u32,
     aside: bool,
     /// Parts of rings, ready to draw, and in which picture each was last needed.
-    arcs: RefCell<HashMap<(u32, u32, u32, i32), (Option<ID2D1GeometryRealization>, u64)>>,
+    arcs: RefCell<QuickMap<(u32, u32, u32, i32), (Option<ID2D1GeometryRealization>, u64)>>,
     /// The soft shadows of words on pictures, and in which picture each was last needed.
-    softs: RefCell<HashMap<u64, (ID2D1Bitmap, u64)>>,
-    icons: RefCell<HashMap<&'static str, ID2D1PathGeometry1>>,
+    softs: RefCell<QuickMap<u64, (ID2D1Bitmap, u64)>>,
+    icons: RefCell<QuickMap<&'static str, ID2D1PathGeometry1>>,
     /// Their lines, ready to draw: which icon, how wide, and for which size.
-    strokes: RefCell<HashMap<(usize, u32, i32), std::result::Result<ID2D1GeometryRealization, u32>>>,
+    strokes: RefCell<QuickMap<(usize, u32, i32), std::result::Result<ID2D1GeometryRealization, u32>>>,
     /// The picture in which the last one was made.
     shaped: std::cell::Cell<u64>,
     /// What newer versions of Direct2D can do.
     more: Option<ID2D1DeviceContext1>,
-    blends: RefCell<HashMap<u64, ID2D1GradientStopCollection>>,
-    linear: RefCell<HashMap<u64, ID2D1LinearGradientBrush>>,
+    blends: RefCell<QuickMap<u64, ID2D1GradientStopCollection>>,
+    linear: RefCell<QuickMap<u64, ID2D1LinearGradientBrush>>,
     picture: RefCell<Option<ID2D1BitmapBrush1>>,
     frost: RefCell<Option<ID2D1BitmapBrush1>>,
     dotted: RefCell<Option<ID2D1BitmapBrush1>>,
@@ -916,6 +931,9 @@ impl Gfx {
                 arcs: Default::default(),
                 bench: Default::default(),
                 camera: Default::default(),
+                stamps: Default::default(),
+                signs: Default::default(),
+                stays: Default::default(),
                 layers: 0,
                 aside: false,
                 icons: Default::default(),
@@ -986,6 +1004,9 @@ impl Gfx {
                 arcs: Default::default(),
                 bench: Default::default(),
                 camera: Default::default(),
+                stamps: Default::default(),
+                signs: Default::default(),
+                stays: Default::default(),
                 layers: 0,
                 aside: false,
                 icons: Default::default(),
@@ -1142,8 +1163,34 @@ impl Gfx {
             Ok(Sitting { tex, size, glass })
         }
     }
-    /// The picture is done: gives back its pixels.
+    /// The picture is done: gives back its pixels. That waits until the chip has drawn it.
     pub fn paint_end(&mut self, s: Sitting) -> Result<Vec<u8>> {
+        let tex = self.paint_over(s)?;
+        self.read(&tex)
+    }
+    /// The picture is done, and is shown as it is. Nobody waits for the chip. `pixels_of` reads it later, if it's kept.
+    pub fn paint_shown(&mut self, s: Sitting) -> Result<Pic> {
+        let tex = self.paint_over(s)?;
+        let p = self.picture(&tex, None, None, [0.5; 3], 0.5)?;
+        unsafe {
+            // (What was painted covers everything, whatever its fourth number says.)
+            *p.flat.borrow_mut() = Some(self.dc.CreateBitmapFromDxgiSurface(
+                &tex.cast::<IDXGISurface>()?,
+                Some(&D2D1_BITMAP_PROPERTIES1 {
+                    pixelFormat: D2D1_PIXEL_FORMAT { format: FORMAT, alphaMode: D2D1_ALPHA_MODE_IGNORE },
+                    dpiX: 96.0,
+                    dpiY: 96.0,
+                    ..Default::default()
+                }),
+            )?);
+        }
+        Ok(p)
+    }
+    /// The pixels of a picture that was painted here.
+    pub fn pixels_of(&self, p: &Pic) -> Result<Vec<u8>> {
+        unsafe { self.read(&p.view.GetResource()?.cast()?) }
+    }
+    fn paint_over(&mut self, s: Sitting) -> Result<ID3D11Texture2D> {
         unsafe {
             let done = self.dc.EndDraw(None, None);
             match &self.target {
@@ -1157,7 +1204,7 @@ impl Gfx {
             self.alpha = 1.0;
             self.mat = Matrix3x2::identity();
             done?;
-            self.read(&s.tex)
+            Ok(s.tex)
         }
     }
     /// Something to draw on that can be used as a picture afterwards.
@@ -1618,6 +1665,10 @@ impl Gfx {
     pub fn end(&mut self) -> Result<()> {
         unsafe {
             let done = self.dc.EndDraw(None, None);
+            self.stamps_made();
+            if self.frame.is_multiple_of(128) {
+                self.letters_go(400);
+            }
             if self.apart {
                 self.apart = false;
                 self.dc.SetTarget(&self.target.as_ref().unwrap().bmp);
@@ -1645,6 +1696,8 @@ impl Gfx {
     pub fn rest(&self) {
         self.softs.borrow_mut().clear();
         self.arcs.borrow_mut().clear();
+        self.letters_go(4);
+        self.keep_rest();
         *self.bench.borrow_mut() = None;
         unsafe {
             if let Ok(d) = self.dc.GetDevice() {
@@ -1837,6 +1890,9 @@ impl Gfx {
         if off("dot") {
             return;
         }
+        if self.stamp_dot(x, y, radius, c) {
+            return;
+        }
         unsafe {
             self.dc.FillEllipse(&D2D1_ELLIPSE { point: Vector2 { X: x, Y: y }, radiusX: radius, radiusY: radius }, self.ink(c));
         }
@@ -1844,6 +1900,9 @@ impl Gfx {
     pub fn ring(&self, x: f32, y: f32, radius: f32, width: f32, c: Colour) {
         #[cfg(feature = "measure")]
         if off("ring") {
+            return;
+        }
+        if self.stamp_ring(x, y, radius, width, c) {
             return;
         }
         unsafe {
@@ -2333,6 +2392,9 @@ impl Gfx {
                 }
             }
             let Some(path) = kept.get(name) else { return };
+            if c[3] * self.alpha < 0.003 || self.stamp_icon(path, x, y, size, width, c) {
+                return;
+            }
             let s = size / 24.0;
             let m = Matrix3x2 { M11: s, M12: 0.0, M21: 0.0, M22: s, M31: x, M32: y } * self.mat;
             self.dc.SetTransform(&m);
@@ -2391,7 +2453,21 @@ impl Gfx {
     /// Words around a circle. mid: where their middle is, 0 at the right and clockwise. low: they stand below the middle of the circle, so
     /// they're read from the other side. gap: extra room between two letters.
     #[allow(clippy::too_many_arguments)]
-    pub fn say_round(&mut self, text: &str, t: Type, (x, y): (f32, f32), radius: f32, mid: f32, low: bool, gap: f32, c: Colour) {
+    /// quick: its size changes right now, so the letters come from a sheet instead of being made for every size. Show them with
+    /// `letters_done`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn say_round(
+        &mut self,
+        text: &str,
+        t: Type,
+        (x, y): (f32, f32),
+        radius: f32,
+        mid: f32,
+        low: bool,
+        gap: f32,
+        c: Colour,
+        quick: bool,
+    ) {
         let mut b = [0u8; 4];
         let letters: Vec<(char, f32)> =
             text.chars().map(|l| (l, if l == ' ' { t.size * 0.28 } else { self.words(l.encode_utf8(&mut b), t, 200.0).w + 1.5 })).collect();
@@ -2399,6 +2475,20 @@ impl Gfx {
         let way = if low { -1.0 } else { 1.0 };
         let base = (t.size * t.height - 1.33 * t.size) / 2.0 + 1.079 * t.size;
         let mut at = mid - way * long / 2.0 / radius;
+        if quick {
+            let mut from = at;
+            let list: Vec<(char, f32, f32, f32, f32)> = letters
+                .iter()
+                .filter_map(|&(l, w)| {
+                    let a = from + way * w / 2.0 / radius;
+                    from += way * (w + gap) / radius;
+                    (l != ' ').then(|| (l, x + radius * a.cos(), y + radius * a.sin(), a.to_degrees() + way * 90.0, w))
+                })
+                .collect();
+            if self.letters_round(&list, base, t, c) {
+                return;
+            }
+        }
         for (l, w) in letters {
             let a = at + way * w / 2.0 / radius;
             if l != ' ' {
@@ -2542,6 +2632,12 @@ impl Gfx {
     /* ---------- Text ---------- */
 
     /// What makes a text look the way it does, to find it again.
+    /// A number for how a text looks: its size, its weight and the font you chose.
+    pub fn look(&self, t: &Type) -> u64 {
+        let mut h = crate::base::Quick::default();
+        self.known(t, &mut h);
+        h.finish()
+    }
     fn known(&self, t: &Type, h: &mut impl Hasher) {
         t.key(h);
         if self.fonts[0] != self.fonts[1] || self.fonts[1] != self.fonts[2] || self.cuts[0] != self.cuts[1] || self.cuts[1] != self.cuts[2]
@@ -2555,7 +2651,7 @@ impl Gfx {
     }
     fn format(&self, t: &Type) -> IDWriteTextFormat {
         unsafe {
-            let mut h = std::hash::DefaultHasher::new();
+            let mut h = crate::base::Quick::default();
             self.known(t, &mut h);
             self.formats
                 .borrow_mut()
@@ -2584,7 +2680,7 @@ impl Gfx {
                             DWRITE_FONT_WEIGHT(if cut.weight > 0 { cut.weight } else { t.weight } as i32),
                             if t.italic || cut.italic { DWRITE_FONT_STYLE_ITALIC } else { DWRITE_FONT_STYLE_NORMAL },
                             DWRITE_FONT_STRETCH(t.wide as i32),
-                            t.size,
+                            t.size.max(1.0),
                             w!("en-gb"),
                         )
                         .expect("the font");
@@ -2697,7 +2793,7 @@ impl Gfx {
     /// Lays out text in a width, or finds it if it was there before.
     pub fn words(&self, text: &str, t: Type, width: f32) -> Rc<Words> {
         let width = width.round().max(1.0);
-        let mut h = std::hash::DefaultHasher::new();
+        let mut h = crate::base::Quick::default();
         text.hash(&mut h);
         self.known(&t, &mut h);
         width.to_bits().hash(&mut h);
@@ -2720,7 +2816,7 @@ impl Gfx {
             return self.words(text, t, width);
         }
         let width = width.round().max(1.0);
-        let mut h = std::hash::DefaultHasher::new();
+        let mut h = crate::base::Quick::default();
         text.hash(&mut h);
         self.known(&t, &mut h);
         width.to_bits().hash(&mut h);

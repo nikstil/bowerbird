@@ -6,7 +6,7 @@ use crate::{
     gfx::*,
     pages::*,
     paintshop,
-    pics::{Px, at_once, png},
+    pics::{Px, bare, png},
     sounds::Sound,
     ui::*,
 };
@@ -119,6 +119,23 @@ fn scatter(i: u64) -> f32 {
     x ^= x >> 27;
     (x % 100_000) as f32 / 100_000.0
 }
+/// The part of a line that lies on the sheet. The rest would take just as long to draw, and nobody sees it.
+fn on_sheet(a: (f32, f32), b: (f32, f32), (w, h): (f32, f32)) -> Option<((f32, f32), (f32, f32))> {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let (mut from, mut to) = (0.0f32, 1.0f32);
+    for (step, room) in [(-dx, a.0 + 4.0), (dx, w + 4.0 - a.0), (-dy, a.1 + 4.0), (dy, h + 4.0 - a.1)] {
+        if step == 0.0 {
+            if room < 0.0 {
+                return None;
+            }
+        } else if step < 0.0 {
+            from = from.max(room / step);
+        } else {
+            to = to.min(room / step);
+        }
+    }
+    (from < to).then(|| ((a.0 + dx * from, a.1 + dy * from), (a.0 + dx * to, a.1 + dy * to)))
+}
 fn draw(g: &mut Gfx, m: &Made, motif: Option<&Rc<Pic>>) {
     let (w, h) = m.size();
     let (w, h) = (w as f32, h as f32);
@@ -127,6 +144,11 @@ fn draw(g: &mut Gfx, m: &Made, motif: Option<&Rc<Pic>>) {
     let pale = rgba(150, 170, 200, 1.0);
     let ink = rgba(60, 70, 96, 1.0);
     let margin = 10.0 * mm;
+    let across = |g: &Gfx, a: (f32, f32), b: (f32, f32), thick: f32, c: Colour| {
+        if let Some((a, b)) = on_sheet(a, b, (w, h)) {
+            g.line(a.0, a.1, b.0, b.1, thick, c);
+        }
+    };
     match m.kind {
         Kind::Perspective => {
             let hy = h * 0.45;
@@ -139,7 +161,7 @@ fn draw(g: &mut Gfx, m: &Made, motif: Option<&Rc<Pic>>) {
                 let tint = [rgba(190, 110, 110, 0.8), rgba(90, 140, 190, 0.8), rgba(110, 160, 110, 0.8)][k % 3];
                 for i in 0..72 {
                     let a = i as f32 / 72.0 * std::f32::consts::TAU;
-                    g.line(px, py, px + a.cos() * w * 4.0, py + a.sin() * w * 4.0, 1.2, tint);
+                    across(g, (px, py), (px + a.cos() * w * 4.0, py + a.sin() * w * 4.0), 1.2, tint);
                 }
             }
             if m.variant != 2 {
@@ -160,8 +182,8 @@ fn draw(g: &mut Gfx, m: &Made, motif: Option<&Rc<Pic>>) {
             }
             let mut y = -w * slope;
             while y <= h + w * slope {
-                g.line(0.0, y, w, y + w * slope, 1.0, pale);
-                g.line(0.0, y, w, y - w * slope, 1.0, pale);
+                across(g, (0.0, y), (w, y + w * slope), 1.0, pale);
+                across(g, (0.0, y), (w, y - w * slope), 1.0, pale);
                 y += gap;
             }
         }
@@ -402,22 +424,26 @@ fn draw(g: &mut Gfx, m: &Made, motif: Option<&Rc<Pic>>) {
 pub fn finish(px: &mut [u8], m: &Made) {
     match m.kind {
         Kind::Noise => {
-            for (i, p) in px.chunks_exact_mut(4).enumerate() {
-                let n = scatter(i as u64);
-                let v = match m.variant {
-                    1 => 128.0 + (n - 0.5) * 90.0,
-                    2 => {
-                        if n > 0.992 {
-                            40.0
-                        } else {
-                            246.0
+            let wide = m.size().0 as usize;
+            crate::base::by_rows(px, wide * 4, |y, row| {
+                for (x, p) in row.chunks_exact_mut(4).enumerate() {
+                    let i = y * wide + x;
+                    let n = scatter(i as u64);
+                    let v = match m.variant {
+                        1 => 128.0 + (n - 0.5) * 90.0,
+                        2 => {
+                            if n > 0.992 {
+                                40.0
+                            } else {
+                                246.0
+                            }
                         }
-                    }
-                    _ => 240.0 + (scatter((i / 2) as u64 + 7) - 0.5) * 18.0 + (n - 0.5) * 10.0,
-                };
-                let v = v.clamp(0.0, 255.0) as u8;
-                p.copy_from_slice(&[v, v, v, 255]);
-            }
+                        _ => 240.0 + (scatter((i / 2) as u64 + 7) - 0.5) * 18.0 + (n - 0.5) * 10.0,
+                    };
+                    let v = v.clamp(0.0, 255.0) as u8;
+                    p.copy_from_slice(&[v, v, v, 255]);
+                }
+            });
         }
         Kind::Guides => {
             // White on black becomes white on nothing.
@@ -432,9 +458,11 @@ pub fn finish(px: &mut [u8], m: &Made) {
 pub struct SheetsPage {
     m: Made,
     motif: Option<Rc<Pic>>,
-    made: Option<(Rc<Pic>, Px)>,
+    made: Option<Rc<Pic>>,
     body: Body,
 }
+/// What's behind guides while you look at them. They're kept on nothing.
+const DARK: Colour = rgba(40, 46, 64, 1.0);
 impl SheetsPage {
     pub fn new(a: &mut App, which: Option<&str>) -> SheetsPage {
         let kind = which.and_then(|w| SHEETS.iter().find(|s| s.1 == w)).map_or(Kind::Perspective, |s| s.0);
@@ -444,17 +472,31 @@ impl SheetsPage {
     }
     fn make(&mut self, a: &mut App) {
         let (w, h) = self.m.size();
-        let ground = if self.m.kind == Kind::Guides { [0.0, 0.0, 0.0, 1.0] } else { [1.0, 1.0, 1.0, 1.0] };
+        if self.m.kind == Kind::Noise {
+            let mut px = vec![0; (w * h * 4) as usize];
+            finish(&mut px, &self.m);
+            self.made = bare(&a.g, &Px { px, w, h });
+            return;
+        }
+        let ground = if self.m.kind == Kind::Guides { DARK } else { [1.0, 1.0, 1.0, 1.0] };
         let Ok(s) = a.g.paint_begin(w, h, ground) else { return a.toasts.problem("The sheet couldn't be made.") };
         draw(&mut a.g, &self.m, self.motif.as_ref());
-        match a.g.paint_end(s) {
-            Ok(mut px) => {
-                finish(&mut px, &self.m);
-                let px = Px { px, w, h };
-                self.made = at_once(&a.g, &px).map(|p| (p, px));
-            }
+        match a.g.paint_shown(s) {
+            Ok(p) => self.made = Some(Rc::new(p)),
             Err(e) => a.toasts.problem(format!("The sheet couldn't be made: {e}")),
         }
+    }
+    /// The finished sheet, to be kept.
+    fn pixels(&self, a: &mut App) -> Option<Px> {
+        let (w, h) = self.m.size();
+        let px = if self.m.kind == Kind::Guides {
+            let s = a.g.paint_begin(w, h, [0.0, 0.0, 0.0, 1.0]).ok()?;
+            draw(&mut a.g, &self.m, self.motif.as_ref());
+            a.g.paint_end(s).ok()?
+        } else {
+            a.g.pixels_of(self.made.as_ref()?).ok()?
+        };
+        Some(Px { px, w, h })
     }
 }
 impl View for SheetsPage {
@@ -477,7 +519,7 @@ impl View for SheetsPage {
         if let Some(p) = paths.first() {
             read_for(a, self, p, 600, |v, a, _, art| match art {
                 Some(art) => {
-                    v.motif = at_once(&a.g, &paintshop::pixels_of(&art));
+                    v.motif = paintshop::shown(a, &art);
                     v.make(a);
                 }
                 None => a.toasts.problem("That file can't be read as a picture."),
@@ -520,10 +562,10 @@ impl View for SheetsPage {
             x += bw + 10.0 * u;
         }
         y += bh + 16.0 * u;
-        if let Some((pic, _)) = &self.made {
+        if let Some(pic) = &self.made {
             let room = r(edge, y, wide, (h - y - 70.0 * u).max(120.0));
             if self.m.kind == Kind::Guides {
-                a.g.block(room, 10.0 * u, rgba(40, 46, 64, 1.0));
+                a.g.block(room, 10.0 * u, DARK);
             }
             let shown = a.g.whole(pic, room.grow(-10.0 * u), 1.0, (0.5, 0.0));
             a.g.frame(shown, 4.0 * u, 1.0, white(0.25));
@@ -533,12 +575,20 @@ impl View for SheetsPage {
     fn press(&mut self, a: &mut App, k: u32) {
         match k {
             KEEP => {
-                let Some((_, px)) = &self.made else { return };
+                let Some(mut px) = self.pixels(a) else { return a.toasts.problem("The sheet couldn't be made.") };
                 let name = SHEETS.iter().find(|s| s.0 == self.m.kind).map_or("Sheet", |s| s.1);
-                let Some(bytes) = png(px) else { return a.toasts.problem("It couldn't be saved.") };
-                if let Some(path) = paintshop::save_bytes(a, "Sheets", name, "png", &bytes) {
-                    paintshop::kept(a, &path);
-                }
+                let guides = (self.m.kind == Kind::Guides).then(|| self.m.clone());
+                paintshop::keep_aside(
+                    a,
+                    "Sheets",
+                    move || {
+                        if let Some(m) = guides {
+                            finish(&mut px.px, &m);
+                        }
+                        vec![(name.into(), "png", png(&px))]
+                    },
+                    paintshop::kept_all,
+                );
             }
             LESS | MORE => {
                 let step = if self.m.gap < 10.0 || (self.m.gap == 10.0 && k == LESS) { 1.0 } else { 5.0 };
@@ -596,9 +646,6 @@ impl View for SheetsPage {
             _ => {}
         }
     }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
-    }
 }
 
 #[cfg(test)]
@@ -612,6 +659,11 @@ mod tests {
         m.upright = false;
         assert_eq!(m.size(), (2480, 1754));
         assert_eq!(hexes("#24345e, e8775a zz"), vec![[36, 52, 94], [232, 119, 90]]);
+        let all = (100.0, 50.0);
+        assert_eq!(on_sheet((-50.0, 20.0), (150.0, 20.0), all), Some(((-4.0, 20.0), (104.0, 20.0))));
+        assert_eq!(on_sheet((10.0, 10.0), (20.0, 30.0), all), Some(((10.0, 10.0), (20.0, 30.0))));
+        assert_eq!(on_sheet((-50.0, 20.0), (-10.0, 40.0), all), None);
+        assert_eq!(on_sheet((-9.0, 0.0), (-9.0, 50.0), all), None);
         let mut px = vec![255u8, 255, 255, 255, 0, 0, 0, 255];
         finish(&mut px, &Made::new(Kind::Guides));
         assert_eq!(px, [255, 255, 255, 255, 0, 0, 0, 0]);

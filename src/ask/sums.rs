@@ -259,6 +259,10 @@ impl Sum {
 /// What a sum comes to, or nothing if it isn't one. `last` is the answer before it: "ans" stands for it, and "* 2" goes on from it.
 pub fn sum(text: &str, last: Option<f64>, comma: bool) -> Option<f64> {
     let text = text.trim();
+    // Nobody types a sum this long, and thousands of brackets inside each other would stop the app.
+    if text.len() > 300 {
+        return None;
+    }
     let asked = text.starts_with('=');
     let bare = text.trim_start_matches('=').trim_end_matches(['=', ' ', '?']).trim();
     // A date or a time isn't a sum.

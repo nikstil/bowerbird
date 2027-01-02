@@ -1,0 +1,81 @@
+# The sky of notes in its ten looks, for the front page. The notes come from notes.py.
+time 2026-11-14 19:40
+home
+wait 1
+tool sky
+settle
+wait 1
+settle
+shot shots/sky-0.png
+key t
+wait 0.8
+key Right
+wait 1.2
+key Enter
+wait 1.5
+settle
+shot shots/sky-1.png
+key t
+wait 0.8
+key Right
+wait 1.2
+key Enter
+wait 1.5
+settle
+shot shots/sky-2.png
+key t
+wait 0.8
+key Right
+wait 1.2
+key Enter
+wait 1.5
+settle
+shot shots/sky-3.png
+key t
+wait 0.8
+key Right
+wait 1.2
+key Enter
+wait 1.5
+settle
+shot shots/sky-4.png
+key t
+wait 0.8
+key Right
+wait 1.2
+key Enter
+wait 1.5
+settle
+shot shots/sky-5.png
+key t
+wait 0.8
+key Right
+wait 1.2
+key Enter
+wait 1.5
+settle
+shot shots/sky-6.png
+key t
+wait 0.8
+key Right
+wait 1.2
+key Enter
+wait 1.5
+settle
+shot shots/sky-7.png
+key t
+wait 0.8
+key Right
+wait 1.2
+key Enter
+wait 1.5
+settle
+shot shots/sky-8.png
+key t
+wait 0.8
+key Right
+wait 1.2
+key Enter
+wait 1.5
+settle
+shot shots/sky-9.png

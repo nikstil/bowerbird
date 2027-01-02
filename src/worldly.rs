@@ -141,6 +141,16 @@ fn hex_colours(value: &str) -> Vec<crate::colours::Rgb> {
 
 /// The world's notes of one kind (their "type" property, or the folder they're in).
 pub fn of_kind(v: &Vault, kind: &str, folder: &str) -> Vec<String> {
+    type Lists = (u64, std::collections::HashMap<(String, String), Vec<String>>);
+    thread_local!(static KEPT: std::cell::RefCell<Lists> = std::cell::RefCell::default());
+    KEPT.with_borrow_mut(|k| {
+        if k.0 != v.rev {
+            *k = (v.rev, Default::default());
+        }
+        k.1.entry((kind.into(), folder.into())).or_insert_with(|| look_for_kind(v, kind, folder)).clone()
+    })
+}
+fn look_for_kind(v: &Vault, kind: &str, folder: &str) -> Vec<String> {
     let mut all: Vec<String> = v
         .notes_in("World")
         .into_iter()
@@ -260,11 +270,18 @@ pub struct WorldPage {
     /// Which notes the Canon tab lists.
     filter: usize,
     rolled: Vec<(&'static str, String)>,
-    map: Option<(String, Rc<Pic>)>,
-    door: Option<(String, mpsc::Receiver<Option<Px>>)>,
+    map: Option<(Src, Rc<Pic>)>,
+    door: Option<(Src, mpsc::Receiver<Option<Px>>)>,
     /// Goods move for a while after you come or touch something, then rest.
     stirred: f64,
+    /// Who knows what in the chosen year, and who trades with whom, until a note changes.
+    known: crate::base::Worked<(u64, i32), Vec<(String, Vec<(i32, String)>)>>,
+    /// Their lines as they're drawn, and how tall each box is.
+    known_rows: crate::base::Worked<(u64, i32, u64, [u32; 2]), Vec<(Vec<std::rc::Rc<Words>>, f32)>>,
+    trades: crate::base::Worked<u64, Vec<Trade>>,
 }
+/// From where, to where, which goods, and where both ends are on the map.
+type Trade = (String, String, String, Option<(f32, f32)>, Option<(f32, f32)>);
 
 impl App {
     pub fn open_world(&mut self, tab: usize) {
@@ -438,17 +455,19 @@ impl WorldPage {
         if self.tab == 3 { (of_kind(v, "culture", "Cultures"), "Clothing") } else { (of_kind(v, "place", "Places"), "Buildings") }
     }
     fn years(v: &Vault) -> (i32, i32) {
-        let all: Vec<i32> = v.notes_in("World").iter().filter_map(|p| year_of(v.note(p)?.prop("when")?)).collect();
-        (all.iter().min().copied().unwrap_or(0), all.iter().max().copied().unwrap_or(100))
+        thread_local!(static KEPT: crate::base::Worked<u64, (i32, i32)> = const { crate::base::Worked::new() });
+        KEPT.with(|k| {
+            *k.get(v.rev, || {
+                let all: Vec<i32> = v.notes_in("World").iter().filter_map(|p| year_of(v.note(p)?.prop("when")?)).collect();
+                (all.iter().min().copied().unwrap_or(0), all.iter().max().copied().unwrap_or(100))
+            })
+        })
     }
 }
 
 impl View for WorldPage {
     fn name(&self) -> &'static str {
         "workshop"
-    }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
     }
     fn state(&self) -> String {
         let rolled = self.rolled.iter().map(|r| r.0).collect::<Vec<_>>().join(" ");
@@ -531,40 +550,46 @@ impl View for WorldPage {
                     x = p.right() + 8.0 * u;
                 }
                 let top = top + a.m(56.0, 72.0);
-                let people = of_kind(&a.v, "character", "Characters");
-                let known: Vec<(String, Vec<(i32, String)>)> = people
-                    .iter()
-                    .map(|p| {
-                        let mut facts: Vec<(i32, String)> =
-                            a.v.note(p)
-                                .map(|n| {
-                                    section(&n.text, "What they know")
-                                        .iter()
-                                        .filter_map(|l| dated(l))
-                                        .filter(|f| f.0 <= year)
-                                        .map(|f| (f.0, f.1.to_string()))
-                                        .collect()
-                                })
-                                .unwrap_or_default();
-                        facts.sort();
-                        (p.clone(), facts)
-                    })
-                    .collect();
+                let known = self.known.get((a.v.rev, year), || {
+                    of_kind(&a.v, "character", "Characters")
+                        .into_iter()
+                        .map(|p| {
+                            let mut facts: Vec<(i32, String)> =
+                                a.v.note(&p)
+                                    .map(|n| {
+                                        section(&n.text, "What they know")
+                                            .iter()
+                                            .filter_map(|l| dated(l))
+                                            .filter(|f| f.0 <= year)
+                                            .map(|f| (f.0, f.1.to_string()))
+                                            .collect()
+                                    })
+                                    .unwrap_or_default();
+                            facts.sort();
+                            (p, facts)
+                        })
+                        .collect()
+                });
                 if known.is_empty() {
                     a.g.text("Your world has no characters yet.", edge, top, text, wide, QUIET);
                 }
                 let col = ((wide - 16.0 * u) / 2.0).min(720.0 * u);
                 self.body.follow(a, bottom - top);
-                let rows: Vec<Vec<std::rc::Rc<Words>>> = known
-                    .iter()
-                    .map(|k| k.1.iter().map(|f| a.g.words(&format!("{}   {}", f.0, plain(&f.1)), text, col - 32.0 * u)).collect())
-                    .collect();
-                let tall: Vec<f32> =
-                    rows.iter().map(|r| a.m(46.0, 60.0) + r.iter().map(|w| w.h + 6.0 * u).sum::<f32>().max(a.m(22.0, 28.0))).collect();
+                let rows = self.known_rows.get((a.v.rev, year, a.g.look(&text), [col.to_bits(), u.to_bits()]), || {
+                    known
+                        .iter()
+                        .map(|k| {
+                            let l: Vec<_> =
+                                k.1.iter().map(|f| a.g.words(&format!("{}   {}", f.0, plain(&f.1)), text, col - 32.0 * u)).collect();
+                            let tall = a.m(46.0, 60.0) + l.iter().map(|w| w.h + 6.0 * u).sum::<f32>().max(a.m(22.0, 28.0));
+                            (l, tall)
+                        })
+                        .collect()
+                });
                 let mut ends = [0.0f32; 2];
-                let places: Vec<(usize, f32)> = tall
+                let places: Vec<(usize, f32)> = rows
                     .iter()
-                    .map(|h| {
+                    .map(|(_, h)| {
                         let c = if ends[0] <= ends[1] { 0 } else { 1 };
                         let y = ends[c];
                         ends[c] += h + 12.0 * u;
@@ -575,20 +600,27 @@ impl View for WorldPage {
                 self.body.begin(a, top);
                 for (i, (path, _)) in known.iter().enumerate() {
                     let (c, yy) = places[i];
-                    let b = r(edge + c as f32 * (col + 16.0 * u), top + yy - at, col, tall[i]);
+                    let (lines, tall) = &rows[i];
+                    let b = r(edge + c as f32 * (col + 16.0 * u), top + yy - at, col, *tall);
                     let key = id(("knower", i));
-                    self.body.at(key, yy, yy + tall[i]);
+                    self.body.at(key, yy, yy + tall);
+                    if i > 0 && !self.body.near(a, key, yy, yy + tall) {
+                        continue;
+                    }
                     let p = path.clone();
                     a.ui.put(&a.g, key, b, act(move |a| a.open_note(&p, None)));
+                    if b.bottom() < top - 40.0 * u || b.y > bottom {
+                        continue;
+                    }
                     let hot = a.ui.ease(key ^ 3, a.ui.lit(key) as u8 as f32, 0.14);
                     a.card_glass(b, hot, 14.0 * u);
                     a.ring(key, b, 14.0 * u);
                     a.g.text(stem(path), b.x + 16.0 * u, b.y + 12.0 * u, title, b.w - 32.0 * u, white(1.0));
                     let mut ly = b.y + a.m(40.0, 52.0);
-                    if rows[i].is_empty() {
+                    if lines.is_empty() {
                         a.g.text("Nothing written down by this year.", b.x + 16.0 * u, ly, text, b.w - 32.0 * u, white(0.45));
                     }
-                    for words in &rows[i] {
+                    for words in lines {
                         a.g.say(words, b.x + 16.0 * u, ly, QUIET);
                         ly += words.h + 6.0 * u;
                     }
@@ -805,8 +837,8 @@ impl View for WorldPage {
                 self.chosen = 0;
                 self.body.scroll = Default::default();
             }
-            300..=999 => {
-                self.chosen = (n - 300) as usize;
+            n if n >= LOOK => {
+                self.chosen = (n - LOOK) as usize;
                 self.body.scroll = Default::default();
             }
             _ => {
@@ -822,6 +854,9 @@ impl View for WorldPage {
     }
 }
 
+/// The cultures and places to look at, in the list on the left.
+const LOOK: u32 = 100_000;
+
 impl WorldPage {
     fn draw_trade(&mut self, a: &mut App, top: f32, bottom: f32) {
         let (u, w, edge) = (a.u, a.g.w, a.edge());
@@ -830,15 +865,16 @@ impl WorldPage {
             a.g.text("Choose or draw a map of your world first: World, then Map.", edge, top, text, w - edge * 2.0, QUIET);
             return;
         };
-        if self.map.as_ref().is_none_or(|m| m.0 != map) && self.door.as_ref().is_none_or(|d| d.0 != map) {
+        let src = a.file_src(&map);
+        if self.map.as_ref().is_none_or(|m| m.0 != src) && self.door.as_ref().is_none_or(|d| d.0 != src) {
             let (tx, rx) = mpsc::channel();
             let wake = a.wake.clone();
-            let src = Src::File(a.v.root.join(&map), 0);
+            let of = src.clone();
             std::thread::spawn(move || {
-                let _ = tx.send(pixels(&src, 1600));
+                let _ = tx.send(pixels(&of, 1600));
                 wake();
             });
-            self.door = Some((map.clone(), rx));
+            self.door = Some((src, rx));
         }
         if let Some((name, rx)) = &self.door
             && let Ok(px) = rx.try_recv()
@@ -847,14 +883,23 @@ impl WorldPage {
             self.map = px.and_then(|px| at_once(&a.g, &px)).map(|p| (name, p));
             self.door = None;
         }
-        let list: Vec<(String, String, String)> =
-            a.v.notes_in("World")
+        let list = self.trades.get(a.v.rev, || {
+            let v = &a.v;
+            v.notes_in("World")
                 .into_iter()
                 .flat_map(|p| {
-                    let value = a.v.note(&p).map(|n| prop_all(n, "trades")).unwrap_or_default();
-                    routes(&value).into_iter().map(move |(to, goods)| (p.clone(), to, goods)).collect::<Vec<_>>()
+                    let value = v.note(&p).map(|n| prop_all(n, "trades")).unwrap_or_default();
+                    let start = v.pin_of(&p);
+                    routes(&value)
+                        .into_iter()
+                        .map(move |(to, goods)| {
+                            let end = find(v, &to).and_then(|q| v.pin_of(&q));
+                            (p.clone(), to, goods, start, end)
+                        })
+                        .collect::<Vec<_>>()
                 })
-                .collect();
+                .collect()
+        });
         let side = a.m(280.0, 360.0).min((w - edge * 2.0) * 0.4);
         let frame = r(edge, top, w - edge * 2.0 - side - 20.0 * u, bottom - top);
         let Some((_, pic)) = &self.map else {
@@ -866,11 +911,8 @@ impl WorldPage {
         let moving = a.t - self.stirred < 20.0;
         let flow = a.t as f32 * 0.22;
         let mut unpinned: Vec<String> = vec![];
-        for (i, (from, to, goods)) in list.iter().enumerate() {
-            let start = a.v.pin_of(from);
-            let to_path = find(&a.v, to);
-            let end = to_path.as_deref().and_then(|p| a.v.pin_of(p));
-            let (Some(s), Some(e)) = (start, end) else {
+        for (i, (from, to, goods, start, end)) in list.iter().enumerate() {
+            let (Some(s), Some(e)) = (*start, *end) else {
                 let lost = if start.is_none() { stem(from).to_string() } else { to.clone() };
                 if !unpinned.contains(&lost) {
                     unpinned.push(lost);
@@ -918,7 +960,7 @@ impl WorldPage {
         if list.is_empty() {
             a.g.text("No routes yet. Add one between two places that have a pin on the map.", x, y, text, side, QUIET);
         }
-        for (i, (from, to, goods)) in list.iter().enumerate() {
+        for (i, (from, to, goods, ..)) in list.iter().enumerate() {
             if y > bottom - 90.0 * u {
                 a.g.text(&format!("and {} more", list.len() - i), x, y, text, side, QUIET);
                 break;
@@ -966,7 +1008,7 @@ impl WorldPage {
         for (row, i) in (from..list.len().min(from + fit)).enumerate() {
             let b = r(edge, top + row as f32 * line, side, line - 5.0 * u);
             let key = id(("look of", i));
-            a.ui.put(&a.g, key, b, Act::Tell(300 + i as u32));
+            a.ui.put(&a.g, key, b, Act::Tell(LOOK + i as u32));
             a.g.block(
                 b,
                 10.0 * u,
@@ -1041,7 +1083,7 @@ impl WorldPage {
                 let key = id(("worn", i));
                 let code = crate::colours::hex(*c);
                 let copied = code.clone();
-                a.ui.put(&a.g, key, b, act(move |a| a.copy_text(&copied, "Copied")));
+                a.ui.put(&a.g, key, b, act(move |a| a.copy_text(&copied, &copied)));
                 a.g.block(b, d / 2.0, paint_of(*c));
                 a.ring(key, b, d / 2.0);
             }
@@ -1084,7 +1126,7 @@ impl WorldPage {
             let key = id(("shot of", i));
             let p = s.clone();
             a.ui.put(&a.g, key, b, act(move |a| a.show_picture(&p)));
-            a.art(&Src::File(a.v.root.join(s), 0), Size::Card, b, 12.0 * u, (0.5, 0.5));
+            a.art(&a.file_src(s), Size::Card, b, 12.0 * u, (0.5, 0.5));
             a.ring(key, b, 12.0 * u);
         }
         if shots.is_empty() {

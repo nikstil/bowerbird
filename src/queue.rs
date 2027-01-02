@@ -323,9 +323,6 @@ impl View for QueuePage {
     fn name(&self) -> &'static str {
         "queue"
     }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
-    }
     fn state(&self) -> String {
         let q = lock();
         let l: Vec<String> = q

@@ -35,7 +35,7 @@ pub const PHOTOSHOP: [(&str, &str); 52] = [
     ("[ and ]", "Smaller and bigger brush"), ("Shift+[ and ]", "Softer and harder brush"), ("Alt+Backspace", "Fill with the front colour"),
     ("Ctrl+Backspace", "Fill with the back colour"), ("Shift+F5", "The fill box"), ("Ctrl+Alt+I", "Image size"), ("Ctrl+Alt+C", "Canvas size"),
     ("Ctrl+R", "Rulers"), ("Ctrl+;", "Show or hide guides"), ("Tab", "Hide all the panels"), ("F", "Change the screen mode"), ("F5", "Brush settings"),
-    ("Ctrl+Alt+Z", "Undo another step"), ("Ctrl+Shift+Z", "Redo"), ("Alt+Click the eye", "Show only this layer"), ("Ctrl+Shift+Alt+S", "Save for web"),
+    ("Ctrl+Alt+Z", "Switch between the last two steps"), ("Ctrl+Shift+Z", "Redo"), ("Alt+Click the eye", "Show only this layer"), ("Ctrl+Shift+Alt+S", "Save for web"),
 ];
 
 pub fn list(app: usize) -> &'static [(&'static str, &'static str)] {
@@ -144,9 +144,6 @@ fn caps(a: &mut App, keys: &str, x: f32, y: f32, size: f32) -> f32 {
 impl View for CoachPage {
     fn name(&self) -> &'static str {
         "coach"
-    }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
     }
     fn state(&self) -> String {
         if self.quiz {

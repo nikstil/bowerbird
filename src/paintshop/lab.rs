@@ -1,7 +1,10 @@
 //! One page for the tools that take a picture and make flat ones from it: values, screen-print inks, dots and tracing.
 use super::{flat, *};
 use crate::{app::*, design::read_for, gfx::*, pages::*, ui::*};
-use std::{rc::Rc, sync::mpsc};
+use std::{
+    rc::Rc,
+    sync::{Arc, mpsc},
+};
 
 const CHOOSE: u32 = 1;
 const KEEP: u32 = 2;
@@ -75,7 +78,7 @@ pub struct LabPage {
     file: Option<String>,
     art: Option<Rc<Art>>,
     step: usize,
-    tiles: Vec<(String, Art, Option<Rc<Pic>>)>,
+    tiles: Vec<(String, Arc<Art>, Option<Rc<Pic>>)>,
     svg: Option<String>,
     working: Option<mpsc::Receiver<Made>>,
     body: Body,
@@ -112,37 +115,36 @@ impl LabPage {
         self.working = Some(got);
     }
     fn show(&mut self, a: &mut App, made: Made) {
-        self.tiles = made.0.into_iter().map(|(n, art)| (n, art.clone(), at_once(&a.g, &pixels_of(&art)))).collect();
+        self.tiles = made.0.into_iter().map(|(n, art)| (n, shown(a, &art), Arc::new(art))).map(|(n, pic, art)| (n, art, pic)).collect();
         self.svg = made.1;
         self.body = Default::default();
     }
     fn keep(&mut self, a: &mut App) {
         let Some(file) = &self.file else { return };
         let base = name_of(file);
-        let last = match self.kind {
-            Kind::Values => save_art(a, "Values", &format!("{base} values"), &self.tiles[0].1),
-            Kind::Inks => {
-                let mut last = None;
-                for (n, (_, art, _)) in self.tiles.iter().enumerate() {
-                    let name = if n == 0 { format!("{base} in inks") } else { format!("{base} ink {n}") };
-                    last = save_art(a, "Separations", &name, art).or(last);
-                }
-                last
-            }
-            Kind::Dots => save_art(a, "Prints", &format!("{base} print"), &self.tiles[0].1),
-            Kind::Trace => self.svg.as_ref().and_then(|s| save_bytes(a, "Traced", &base, "svg", s.as_bytes())),
+        let tiles: Vec<Arc<Art>> = self.tiles.iter().map(|t| t.1.clone()).collect();
+        let one = |folder: &'static str, name: String, a: &mut App| {
+            let art = tiles.first().cloned();
+            keep_aside(a, folder, move || art.map(|t| art_file(name, &t)).into_iter().collect(), kept_all);
         };
-        if let Some(p) = last {
-            kept(a, &p);
+        match self.kind {
+            Kind::Values => one("Values", format!("{base} values"), a),
+            Kind::Inks => {
+                let name = move |n: usize| if n == 0 { format!("{base} in inks") } else { format!("{base} ink {n}") };
+                let work = move || tiles.iter().enumerate().map(|(n, art)| art_file(name(n), art)).collect();
+                keep_aside(a, "Separations", work, kept_all);
+            }
+            Kind::Dots => one("Prints", format!("{base} print"), a),
+            Kind::Trace => {
+                let svg = self.svg.clone().map(String::into_bytes);
+                keep_aside(a, "Traced", move || vec![(base, "svg", svg)], kept_all);
+            }
         }
     }
 }
 impl View for LabPage {
     fn name(&self) -> &'static str {
         self.kind.name().0
-    }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
     }
     fn state(&self) -> String {
         let said: Vec<&str> = self.tiles.iter().map(|t| t.0.as_str()).collect();
@@ -174,7 +176,12 @@ impl View for LabPage {
             buttons.push((Some("save"), "Keep".to_string(), Act::Tell(KEEP)));
         }
         let (_, title, about) = self.kind.name();
-        let mut y = a.page_head(title, &self.file.as_deref().map(name_of).unwrap_or_default(), buttons);
+        let under = match &self.file {
+            // What's on the page is still the step before.
+            Some(_) if self.working.is_some() && !self.tiles.is_empty() => "Working on it…".to_string(),
+            f => f.as_deref().map(name_of).unwrap_or_default(),
+        };
+        let mut y = a.page_head(title, &under, buttons);
         a.ui.fallback = id(("page button", 0));
         let wide = w - edge * 2.0;
         let mut x = edge;

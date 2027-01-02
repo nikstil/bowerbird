@@ -1,6 +1,18 @@
 //! Four tools for your design work: put it on a real thing, stress a logo, pin comments on a picture, and present it against
 //! the clock.
-use crate::{app::*, base::*, gfx::*, mockup::*, pages::*, pics::*, sounds::Sound, ui::*, vault::stem};
+use crate::{
+    app::*,
+    base::*,
+    colours::contrast,
+    gfx::*,
+    mockup::*,
+    pages::*,
+    paintshop::{art_file, keep_aside, pixels_of, shown},
+    pics::*,
+    sounds::Sound,
+    ui::*,
+    vault::stem,
+};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::Path, rc::Rc, sync::mpsc};
 use tiny_skia::{FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform};
@@ -26,49 +38,32 @@ pub fn read_for<V: 'static>(
     room: u32,
     then: impl FnOnce(&mut V, &mut App, String, Option<Art>) + Send + 'static,
 ) {
+    read_then(a, me, path, room, |art| art, then);
+}
+/// The same, with something to make of it there too.
+pub fn read_then<V: 'static, T: Send + 'static>(
+    a: &mut App,
+    me: &mut V,
+    path: &str,
+    room: u32,
+    work: impl FnOnce(Art) -> T + Send + 'static,
+    then: impl FnOnce(&mut V, &mut App, String, Option<T>) + Send + 'static,
+) {
     let path = path.to_string();
     if a.testing {
-        let art = read_art(&path, room);
+        let art = read_art(&path, room).map(work);
         return then(me, a, path, art);
     }
     a.in_background(move || {
-        let art = read_art(&path, room);
+        let art = read_art(&path, room).map(work);
         Box::new(move |a: &mut App| {
             a.with_view::<V, _>(|v, a| then(v, a, path, art));
         })
     });
 }
-/// Ready to be shown, or saved.
-fn pixels_of(a: &Art) -> Px {
-    let px =
-        a.px.chunks_exact(4)
-            .flat_map(|p| {
-                let k = |v: u8| (u32::from(v) * u32::from(p[3]) / 255) as u8;
-                [k(p[2]), k(p[1]), k(p[0]), p[3]]
-            })
-            .collect();
-    Px { px, w: a.w, h: a.h }
-}
 fn file_name(p: &str) -> String {
     stem(&p.replace('\\', "/")).to_string()
 }
-/// Saves a picture into your notes' files, under a name that's still free.
-fn save_art(a: &mut App, folder: &str, name: &str, art: &Art) -> Option<String> {
-    let bytes = png(&pixels_of(art))?;
-    let safe: String = name.chars().map(|c| if "\\/:*?\"<>|#[]^".contains(c) { ' ' } else { c }).collect();
-    let safe = safe.trim();
-    let path = (1..100)
-        .map(|i| if i == 1 { format!("Files/{folder}/{safe}.png") } else { format!("Files/{folder}/{safe} {i}.png") })
-        .find(|p| !a.v.has(p))?;
-    match a.v.create(&path, &bytes) {
-        Ok(()) => Some(path),
-        Err(e) => {
-            a.toasts.problem(format!("It couldn't be saved: {e}"));
-            None
-        }
-    }
-}
-
 // ----- mockups -----
 
 pub struct MockPage {
@@ -100,7 +95,7 @@ impl MockPage {
     fn work(&mut self, a: &mut App) {
         if let Some((scene, r)) = &self.job {
             if let Ok(out) = r.try_recv() {
-                let pic = at_once(&a.g, &pixels_of(&out));
+                let pic = shown(a, &out);
                 self.done = Some((*scene, out, pic));
                 self.job = None;
             }
@@ -121,9 +116,6 @@ impl MockPage {
 impl View for MockPage {
     fn name(&self) -> &'static str {
         "mockup"
-    }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
     }
     fn state(&self) -> String {
         match (&self.file, &self.done) {
@@ -188,11 +180,12 @@ impl View for MockPage {
                 let (Some(f), Some((scene, art, _))) = (&self.file, &self.done) else { return };
                 let name = format!("{} on {}", file_name(f), SCENES[*scene].0.to_lowercase());
                 let art = art.clone();
-                if let Some(path) = save_art(a, "Mockups", &name, &art) {
+                let done = |a: &mut App, p: Vec<String>| {
                     a.sound(Sound::Saved);
                     a.s.add("mockup kept");
-                    a.toasts.plain(format!("Kept in your notes: {path}"));
-                }
+                    a.toasts.plain(format!("Kept in your notes: {}", p[0]));
+                };
+                keep_aside(a, "Mockups", move || vec![art_file(name, &art)], done);
             }
             n if (PICK..PICK + 4).contains(&n) => {
                 self.scene = (n - PICK) as usize;
@@ -401,20 +394,17 @@ const TRIAL: u32 = 100;
 
 impl StressPage {
     fn load(&mut self, a: &mut App, path: &str) {
-        read_for(a, self, path, 1200, Self::got);
+        let work = |art: Art| {
+            let logo = cut_out(&art);
+            (0..TRIALS.len()).map(|n| trial(n, &logo)).collect::<Vec<Art>>()
+        };
+        read_then(a, self, path, 1200, work, Self::got);
     }
-    fn got(&mut self, a: &mut App, path: String, art: Option<Art>) {
-        let Some(art) = art else {
+    fn got(&mut self, a: &mut App, path: String, tiles: Option<Vec<Art>>) {
+        let Some(tiles) = tiles else {
             return a.toasts.problem("That file can't be read as a picture. A PNG with a see-through background works best.");
         };
-        let logo = cut_out(&art);
-        self.tiles = (0..TRIALS.len())
-            .map(|n| {
-                let t = trial(n, &logo);
-                let pic = at_once(&a.g, &pixels_of(&t));
-                (t, pic)
-            })
-            .collect();
+        self.tiles = tiles.into_iter().map(|t| (shown(a, &t), t)).map(|(pic, t)| (t, pic)).collect();
         self.file = Some(path.to_string());
         self.big = None;
         self.body = Default::default();
@@ -424,9 +414,6 @@ impl StressPage {
 impl View for StressPage {
     fn name(&self) -> &'static str {
         "stress"
-    }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
     }
     fn state(&self) -> String {
         match &self.file {
@@ -533,11 +520,12 @@ impl View for StressPage {
                 let Some(f) = &self.file else { return };
                 let name = format!("{} stress test", file_name(f));
                 let tiles: Vec<Art> = self.tiles.iter().map(|t| t.0.clone()).collect();
-                if let Some(path) = save_art(a, "Logo tests", &name, &sheet(&tiles)) {
+                let done = |a: &mut App, p: Vec<String>| {
                     a.sound(Sound::Saved);
                     a.s.add("stress kept");
-                    a.toasts.plain(format!("Kept in your notes: {path}"));
-                }
+                    a.toasts.plain(format!("Kept in your notes: {}", p[0]));
+                };
+                keep_aside(a, "Logo tests", move || vec![art_file(name, &sheet(&tiles))], done);
             }
             n if n >= TRIAL => {
                 // One on its own, large; pressing it again goes back to all of them.
@@ -578,19 +566,6 @@ pub struct Crit {
 }
 fn load_crits(data: &Path) -> BTreeMap<String, Crit> {
     crate::base::kept_in(&data.join("critiques.json"))
-}
-
-/// How much two colours stand apart, 1 to 21, the way web rules measure it.
-pub fn contrast(a: [u8; 3], b: [u8; 3]) -> f32 {
-    let light = |c: [u8; 3]| {
-        let part = |v: u8| {
-            let v = f32::from(v) / 255.0;
-            if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
-        };
-        0.2126 * part(c[0]) + 0.7152 * part(c[1]) + 0.0722 * part(c[2])
-    };
-    let (x, y) = (light(a), light(b));
-    (x.max(y) + 0.05) / (x.min(y) + 0.05)
 }
 
 /// The picture with numbered pins painted on it.
@@ -680,22 +655,23 @@ const EDIT: u32 = 200;
 
 impl CritPage {
     fn load(&mut self, a: &mut App, path: &str) {
-        read_for(a, self, path, 1800, Self::got);
-    }
-    fn got(&mut self, a: &mut App, path: String, art: Option<Art>) {
-        let Some(art) = art else {
-            return a.toasts.problem("That file can't be read as a picture. PNG, JPEG, TIFF, WebP and BMP work.");
-        };
-        let grey = {
-            let mut g = art.clone();
-            for p in g.px.chunks_exact_mut(4) {
+        let work = |art: Art| {
+            let mut grey = art.clone();
+            for p in grey.px.chunks_exact_mut(4) {
                 let l = (0.2126 * f32::from(p[0]) + 0.7152 * f32::from(p[1]) + 0.0722 * f32::from(p[2])).round() as u8;
                 p[..3].fill(l);
             }
-            g
+            let soft = blurred(&shrunk(&art, 450), 4);
+            [art, grey, soft]
         };
-        let soft = blurred(&shrunk(&art, 450), 4);
-        self.pics = [at_once(&a.g, &pixels_of(&art)), at_once(&a.g, &pixels_of(&grey)), at_once(&a.g, &pixels_of(&soft))];
+        read_then(a, self, path, 1800, work, Self::got);
+    }
+    fn got(&mut self, a: &mut App, path: String, all: Option<[Art; 3]>) {
+        let Some(all) = all else {
+            return a.toasts.problem("That file can't be read as a picture. PNG, JPEG, TIFF, WebP and BMP work.");
+        };
+        self.pics = all.each_ref().map(|p| shown(a, p));
+        let [art, ..] = all;
         self.crit = load_crits(&a.data).get(&path).cloned().unwrap_or_default();
         self.art = Some(art);
         self.file = Some(path.to_string());
@@ -741,20 +717,25 @@ impl CritPage {
     fn keep(&mut self, a: &mut App) {
         let (Some(f), Some(art)) = (self.file.clone(), self.art.as_ref()) else { return };
         let name = format!("{} critique", file_name(&f));
-        let marked = pinned(art, &self.crit.pins);
-        let Some(picture) = save_art(a, "Critiques", &name, &marked) else { return };
+        let (art, crit, title) = (art.clone(), self.crit.clone(), name.clone());
+        let pins = crit.pins.clone();
+        let work = move || vec![art_file(name, &pinned(&art, &pins))];
+        keep_aside(a, "Critiques", work, move |a, p| CritPage::write_up(a, &title, &crit, &p[0]));
+    }
+    /// The note that goes with the picture.
+    fn write_up(a: &mut App, name: &str, crit: &Crit, picture: &str) {
         let (y, m, d) = civil(a.now);
         let mut note = format!(
             "# {name}\n\n{d} {} {y}\n\n![[{}]]\n\n## Comments\n\n",
             MONTHS[(m as usize).saturating_sub(1).min(11)],
-            picture.rsplit('/').next().unwrap_or(&picture)
+            picture.rsplit('/').next().unwrap_or(picture)
         );
-        for (i, p) in self.crit.pins.iter().enumerate() {
+        for (i, p) in crit.pins.iter().enumerate() {
             note.push_str(&format!("{}. {}\n", i + 1, p.text));
         }
         note.push_str("\n## Checklist\n\n");
         for (i, c) in CHECKS.iter().enumerate() {
-            note.push_str(&format!("- {} {c}\n", if self.crit.checked.contains(&i) { "✅" } else { "⬜" }));
+            note.push_str(&format!("- {} {c}\n", if crit.checked.contains(&i) { "✅" } else { "⬜" }));
         }
         let path = picture.trim_end_matches(".png").to_string() + ".md";
         match a.v.create(&path, note.as_bytes()) {
@@ -771,9 +752,6 @@ impl CritPage {
 impl View for CritPage {
     fn name(&self) -> &'static str {
         "critique"
-    }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
     }
     fn state(&self) -> String {
         match &self.file {
@@ -1054,9 +1032,6 @@ impl View for PresentPage {
     fn name(&self) -> &'static str {
         "present"
     }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
-    }
     fn state(&self) -> String {
         if self.files.is_empty() {
             "no slides".into()
@@ -1109,13 +1084,14 @@ impl View for PresentPage {
             return;
         }
         a.g.block(r(0.0, 0.0, w, h), 0.0, rgba(8, 8, 10, 1.0));
-        let src = Src::File(self.files[self.at].clone().into(), 0);
+        let src = a.pics.file(&self.files[self.at]);
         if let Some(pic) = a.pics.get(&src, Size::Whole) {
             a.g.whole(&pic, r(w * 0.03, h * 0.04, w * 0.94, h * 0.86), 1.0, (0.5, 0.5));
         }
         // The next one is made ready.
         if let Some(n) = self.files.get(self.at + 1) {
-            a.pics.get(&Src::File(n.clone().into(), 0), Size::Whole);
+            let next = a.pics.file(n);
+            a.pics.get(&next, Size::Whole);
         }
         let used = self.used(a.t);
         let left = TALK - used;

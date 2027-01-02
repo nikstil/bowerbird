@@ -134,5 +134,7 @@ impl Spell {
     }
     pub fn forget_names(&mut self) {
         self.names.clear();
+        // A name that's new may be underlined somewhere.
+        self.seen.clear();
     }
 }

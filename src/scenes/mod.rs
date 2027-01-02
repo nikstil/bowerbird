@@ -195,8 +195,10 @@ impl App {
             self.s.sound = m;
             self.audio.on = self.s.sound;
         }
-        if s.sleep > 0 {
-            self.sleep_in(Some(s.sleep));
+        // What the scene before had set doesn't go on into this one.
+        if s.sleep > 0 || self.scape.by_scene {
+            self.sleep_in((s.sleep > 0).then_some(s.sleep));
+            self.scape.by_scene = s.sleep > 0;
         }
         self.close_all();
         self.settle();

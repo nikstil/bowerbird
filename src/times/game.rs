@@ -192,9 +192,6 @@ impl View for OrderPage {
             self.over.is_some()
         )
     }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
-    }
     fn pulls(&self, _a: &App) -> (bool, bool) {
         (false, false)
     }

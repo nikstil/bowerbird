@@ -134,11 +134,16 @@ pub struct ReaderPage {
     sizes: Vec<(f32, f32)>,
     /// Batches that were asked for.
     asked: BTreeSet<u32>,
+    /// Pages whose pictures were seen on the disk.
+    there: BTreeSet<u32>,
     job: Option<mpsc::Receiver<()>>,
     broken: bool,
     /// The page to go to once the sizes are known.
     go: Option<u32>,
     at_page: u32,
+    /// Where each page begins, and how far below the top of the view the page counts as the one you're on.
+    starts: Vec<f32>,
+    line: f32,
     wide: bool,
     marks: Marks,
     list: Vec<String>,
@@ -182,10 +187,13 @@ impl App {
             dir: PathBuf::new(),
             sizes: vec![],
             asked: BTreeSet::new(),
+            there: Default::default(),
             job: None,
             broken: false,
             go: None,
             at_page: 0,
+            starts: vec![],
+            line: 0.0,
             wide: false,
             marks,
             list,
@@ -212,6 +220,7 @@ impl ReaderPage {
         self.dir = folder(&a.data, &file);
         self.sizes = sizes(&self.dir);
         self.asked.clear();
+        self.there.clear();
         self.job = None;
         self.broken = false;
         let at = self.marks.get(&file).map_or(0, |m| m.page);
@@ -279,9 +288,6 @@ impl ReaderPage {
 impl View for ReaderPage {
     fn name(&self) -> &'static str {
         "reader"
-    }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
     }
     fn state(&self) -> String {
         match &self.file {
@@ -429,8 +435,10 @@ impl View for ReaderPage {
         let at = self.body.scroll.step(&mut a.ui, down - gap - (h - y) + 40.0 * u);
         self.body.begin(a, y);
         // The page at a third of the way down is the one you're on.
-        let line = at + (h - y) * 0.33;
-        self.at_page = starts.partition_point(|s| *s <= line).saturating_sub(1).min(self.sizes.len() - 1) as u32;
+        self.line = (h - y) * 0.33;
+        let on = |from: f32| starts.partition_point(|s| *s <= from).saturating_sub(1).min(self.sizes.len() - 1) as u32;
+        self.at_page = on(at + self.line);
+        self.starts.clone_from(&starts);
         let mut missing = None;
         for (i, (pw, ph)) in boxes.iter().enumerate() {
             let top = y + starts[i] - at;
@@ -440,7 +448,8 @@ impl View for ReaderPage {
             let b = r((w - pw) / 2.0, top, *pw, *ph);
             let png = self.dir.join(format!("{i}.png"));
             a.g.block(b, 4.0 * u, rgba(250, 249, 246, 1.0));
-            if png.exists() {
+            if self.there.contains(&(i as u32)) || png.exists() {
+                self.there.insert(i as u32);
                 if let Some(pic) = a.pics.get(&Src::File(png, 0), Size::Whole) {
                     a.g.image(&pic, b, 4.0 * u, 1.0, (0.5, 0.5));
                 }
@@ -452,6 +461,7 @@ impl View for ReaderPage {
         let next = missing.or_else(|| {
             [self.at_page + BATCH, self.at_page.saturating_sub(BATCH)]
                 .into_iter()
+                .filter(|p| !self.there.contains(p) && !self.asked.contains(&(p / BATCH)))
                 .find(|p| (*p as usize) < self.sizes.len() && !self.dir.join(format!("{p}.png")).exists())
         });
         if let Some(p) = next {
@@ -485,11 +495,11 @@ impl View for ReaderPage {
                 }
             }
             PREV | NEXT => {
-                let to = if n == NEXT { self.at_page + 1 } else { self.at_page.saturating_sub(1) };
-                if (to as usize) < self.sizes.len() {
-                    let now = self.body.scroll.at;
-                    self.go = Some(to);
-                    self.body.scroll.at = now;
+                // Counted from the page it's gliding to, so quick presses add up.
+                let on = self.starts.partition_point(|s| *s <= self.body.scroll.to + self.line).saturating_sub(1);
+                let to = if n == NEXT { on + 1 } else { on.saturating_sub(1) };
+                if to < self.sizes.len() && to < self.starts.len() {
+                    self.body.scroll.to = self.starts[to];
                     a.sound(Sound::Move);
                 }
             }

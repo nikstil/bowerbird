@@ -1,0 +1,55 @@
+# A tag like v3.9.0 builds the program on GitHub's own computer, tests it, and puts it on the release page.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  release:
+    name: Build and publish
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - name: The tag and the program have the same version
+        run: test "v$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)" = "$GITHUB_REF_NAME"
+      - name: Get Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable && rustc --version
+      - name: Build
+        run: cargo build --release --locked
+      - name: Try it, on made-up notes
+        run: BUILD=release bash tests/public/run.sh
+      - name: Put the files together
+        run: |
+          mkdir out
+          cp target/release/bowerbird.exe out/Bowerbird.exe
+          cp target/release/bowerbird.exe out/Bowerbird-Setup.exe
+          (cd out && sha256sum *.exe > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          v="${GITHUB_REF_NAME#v}"
+          awk -v v="## ${v%.0}" '$0 == v || index($0, v " ") == 1 { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md > notes.md
+          cat >> notes.md <<'END'
+
+          ---
+
+          **Bowerbird-Setup.exe** installs it with a Start menu entry. **Bowerbird.exe** is the same program without installing: put it in a folder of its own and start it. It needs Windows 11; Windows 10 should do as well, but hasn't been tried.
+
+          Windows may say that it protected your PC, because the program isn't signed. Choose "More info", then "Run anyway". Both files were built by GitHub from this source code, and you can check that with `gh attestation verify Bowerbird.exe --repo nikstil/bowerbird`.
+          END
+          cat notes.md
+      - name: Say who built it
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: out/*.exe
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" out/*.exe out/SHA256SUMS.txt --title "Bowerbird ${GITHUB_REF_NAME#v}" --notes-file notes.md

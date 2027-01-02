@@ -592,13 +592,10 @@ impl View for Keep {
     fn name(&self) -> &'static str {
         "keep"
     }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
-    }
     fn draw(&mut self, a: &mut App) {
         let d = a.dpi;
         let p = &self.list[self.at];
-        let src = if Path::new(p).is_absolute() { Src::File(p.into(), 0) } else { a.file_src(p) };
+        let src = a.any_src(p);
         if self.pic.as_ref().is_none_or(|x| x.0 != self.at) {
             match a.pics.get(&src, Size::Whole) {
                 Some(p) => self.pic = Some((self.at, p)),

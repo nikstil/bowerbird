@@ -110,6 +110,7 @@ pub struct TimePage {
     begun: bool,
     /// How many days it shows, less one.
     back: i64,
+    rows: crate::base::Worked<(i64, i64, usize), Vec<Line>>,
 }
 struct Line {
     key: u64,
@@ -187,7 +188,7 @@ impl View for TimePage {
     fn draw(&mut self, a: &mut App) {
         let (u, w, h, edge) = (a.u, a.g.w, a.g.h, a.edge());
         let begin = !std::mem::replace(&mut self.begun, true);
-        let l = self.lines(a);
+        let l = self.rows.get((a.t as i64, self.back, a.s.used.days.len()), || self.lines(a));
         let all: u32 = l.iter().map(|x| x.secs).sum();
         let mut top = vec![];
         if !a.s.used.days.is_empty() {

@@ -576,6 +576,14 @@ pub fn decode(s: &str) -> String {
     String::from_utf8(out).unwrap_or_else(|_| s.into())
 }
 
+/// Summaries worked out so far. A copy of the notes begins without any.
+#[derive(Debug, Default)]
+struct Sums(std::sync::Mutex<(u64, HashMap<String, String>)>);
+impl Clone for Sums {
+    fn clone(&self) -> Sums {
+        Sums::default()
+    }
+}
 #[derive(Clone, Default)]
 pub struct Vault {
     pub root: PathBuf,
@@ -593,8 +601,12 @@ pub struct Vault {
     pub took: f32,
     /// The folder isn't there right now, like a drive that was pulled out. What was read before stays, and nothing is written.
     pub gone: bool,
+    /// How many times in a row a note couldn't be read, because another program held it.
+    pub missed: u32,
     /// Goes up whenever a note or file changes, so what was worked out from them can be kept until then.
     pub rev: u64,
+    /// What each note is about, in one line, as far as anybody asked since the notes last changed.
+    sums: Sums,
 }
 
 fn scan(root: &Path, at: &Path, files: &mut BTreeMap<String, File>, folders: &mut HashSet<String>) {
@@ -622,7 +634,10 @@ pub const GAME_NOTES: &str = "Games";
 impl Vault {
     pub fn load(root: &Path, sections: Vec<String>, history: PathBuf) -> Vault {
         let from = std::time::Instant::now();
-        let mut v = Vault { root: root.into(), sections, history, ..Default::default() };
+        // No two vaults of one run have the same number, so what's kept by it is never another vault's.
+        static VAULTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let rev = VAULTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) << 40;
+        let mut v = Vault { root: root.into(), sections, history, rev, ..Default::default() };
         let shelf = v.shelf_file().map(|f| Shelf::open(&f)).unwrap_or_default();
         v.take_in(&shelf);
         v.took = from.elapsed().as_secs_f32() * 1000.0;
@@ -696,13 +711,29 @@ impl Vault {
         let own = own.into_inner();
         self.unshelved += own;
         let changed: Vec<String> = come.iter().map(|n| n.path.clone()).collect();
-        for f in &new {
-            notes.remove(&f.path);
-        }
+        // A note that another program holds right now stays as it was, and is read again a moment later.
+        let missed: Vec<String> = if come.len() == new.len() {
+            vec![]
+        } else {
+            let here: std::collections::HashSet<&str> = changed.iter().map(String::as_str).collect();
+            new.iter().map(|f| f.path.clone()).filter(|p| !here.contains(p.as_str())).collect()
+        };
+        self.missed = if missed.is_empty() { 0 } else { self.missed + 1 };
         for n in come {
             notes.insert(n.path.clone(), n);
         }
-        let same = same && notes.len() == before && changed.len() == new.len();
+        let same = same && notes.len() == before;
+        let others = || files.iter().any(|(p, f)| !is_note(p) && self.files.get(p) != Some(f));
+        let nothing = !missed.is_empty() && changed.is_empty() && same && folders == self.folders && !others();
+        for p in &missed {
+            if let Some(f) = files.get_mut(p) {
+                f.stamp = 0;
+            }
+        }
+        if nothing {
+            (self.files, self.notes) = (files, notes);
+            return false;
+        }
         (self.files, self.folders, self.notes) = (files, folders, notes);
         self.rev += 1;
         if same {
@@ -729,9 +760,7 @@ impl Vault {
             }
             names.entry(l).or_default().push(p.clone());
         }
-        for list in names.values_mut() {
-            list.sort_by_key(|p| (p.matches('/').count(), p.len()));
-        }
+        names.values_mut().for_each(|l| nearest_first(l));
         self.names = names;
         let (mut out, mut back): (HashMap<String, Vec<String>>, HashMap<String, Vec<String>>) = Default::default();
         for n in self.notes.values() {
@@ -745,6 +774,25 @@ impl Vault {
             out.insert(n.path.clone(), o);
         }
         (self.out, self.back) = (out, back);
+    }
+    /// A file that wasn't there before. Only notes that say its name can lead to it, so only they look again where their links go.
+    fn arrived(&mut self, path: &str) {
+        let long = last(path).to_lowercase();
+        let short = long.strip_suffix(".md").map(str::to_string);
+        for name in short.iter().chain([&long]) {
+            let list = self.names.entry(name.clone()).or_default();
+            if !list.iter().any(|p| p == path) {
+                list.push(path.into());
+            }
+            nearest_first(list);
+        }
+        let says = |link: &String| {
+            let name = link_name(link).map(|l| last(&l).to_lowercase());
+            name.is_some_and(|n| n == long || Some(&n) == short.as_ref())
+        };
+        let again: Vec<String> =
+            self.notes.values().filter(|n| n.path == path || n.links.iter().chain(&n.embeds).any(says)).map(|n| n.path.clone()).collect();
+        again.iter().for_each(|p| self.relink(p));
     }
     /// The files a note links to, each of them once.
     fn links_of(&self, n: &Note) -> Vec<String> {
@@ -791,12 +839,8 @@ impl Vault {
     }
     /// The file a link points to: "[[Frostgate]]", "Frostgate" or "[[World/Places/Frostgate|the port]]".
     pub fn linked(&self, link: &str, from: &str) -> Option<String> {
-        let l = link.trim().trim_start_matches('!').trim_start_matches("[[").trim_end_matches("]]");
-        let l = l.split(['|', '#']).next()?.trim().replace('\\', "/");
-        let l = l.trim_start_matches('/');
-        if l.is_empty() {
-            return None;
-        }
+        let l = link_name(link)?;
+        let l = l.as_str();
         let near = self.names.get(&last(l).to_lowercase())?;
         let exact = |to: &str| near.iter().find(|p| *p == to).or_else(|| near.iter().find(|p| p.strip_suffix(".md") == Some(to))).cloned();
         if let Some(p) = exact(l).or_else(|| exact(&join(folder_of(from), l))) {
@@ -921,6 +965,18 @@ impl Vault {
     }
     /// One or two lines about a note: its "summary" property, else its goal, else its first paragraph.
     pub fn summary_of(&self, path: &str) -> String {
+        let mut sums = self.sums.0.lock().unwrap();
+        if sums.0 != self.rev {
+            *sums = (self.rev, HashMap::new());
+        }
+        if let Some(s) = sums.1.get(path) {
+            return s.clone();
+        }
+        let s = self.sum_up(path);
+        sums.1.insert(path.into(), s.clone());
+        s
+    }
+    fn sum_up(&self, path: &str) -> String {
         let Some(n) = self.note(path) else { return String::new() };
         if let Some(p) = n.props.iter().find(|p| p.0.eq_ignore_ascii_case("summary") && !p.1.is_empty()) {
             return plain(&p.1.join(", "));
@@ -1133,7 +1189,8 @@ impl Vault {
     pub fn dated(&self, now: i64) -> (Vec<Exam>, Vec<Todo>) {
         let mut all = self.all_todos(now);
         for p in self.todo_notes() {
-            for t in self.notes[&p].tasks.iter().filter(|t| matches!(t.mark, 'x' | 'X') && t.text.bytes().any(|b| b.is_ascii_digit())) {
+            let Some(n) = self.note(&p) else { continue };
+            for t in n.tasks.iter().filter(|t| matches!(t.mark, 'x' | 'X') && t.text.bytes().any(|b| b.is_ascii_digit())) {
                 if let Some((due, label)) = due_in(&t.text, now) {
                     all.push(Todo { path: p.clone(), line: t.line, text: t.text.clone(), label, due: Some(due), done: true });
                 }
@@ -1164,7 +1221,8 @@ impl Vault {
             }
         }
         for p in self.todo_notes().iter().filter(|p| *p != "Inbox.md" && !p.starts_with("World/")) {
-            for (title, due) in &self.notes[p].dates(now).exams {
+            let Some(n) = self.note(p) else { continue };
+            for (title, due) in &n.dates(now).exams {
                 add(title, *due, p);
             }
         }
@@ -1372,7 +1430,6 @@ impl Vault {
         }
         (n, size)
     }
-    /// Older versions of a note, newest first: when, and where the copy is.
     /// The older versions of a note go along when it gets another name.
     pub fn move_versions(&self, old: &str, new: &str) {
         if self.history.as_os_str().is_empty() {
@@ -1386,6 +1443,7 @@ impl Vault {
             let _ = fs::rename(a, b);
         }
     }
+    /// Older versions of a note, newest first: when, and where the copy is.
     pub fn versions(&self, path: &str) -> Vec<(String, PathBuf)> {
         let folder = self.history.join(path.replace('/', "\\"));
         let mut l: Vec<_> = fs::read_dir(folder)
@@ -1412,28 +1470,37 @@ impl Vault {
     }
     fn reread(&mut self, path: &str) {
         self.rev += 1;
-        if ext(path) != "md" {
-            self.refresh();
-            return;
-        }
         let full = self.full(path);
-        let (Ok(m), Ok(b)) = (fs::metadata(&full), fs::read(&full)) else {
+        // (What begins with these isn't shown at all: see `scan`.)
+        let hidden = path.split('/').any(|p| p.starts_with(['.', '@', '#', '~']));
+        let Some(m) = fs::metadata(&full).ok().filter(|_| !hidden) else {
             self.refresh();
             return;
         };
         let (time, stamp) = written(&m);
+        let text = if is_note(path) {
+            let Ok(b) = fs::read(&full) else {
+                self.refresh();
+                return;
+            };
+            Some(text_of(b))
+        } else {
+            None
+        };
         let mut f = folder_of(path);
         while !f.is_empty() {
             self.folders.insert(f.into());
             f = folder_of(f);
         }
-        let known = self.files.insert(path.into(), File { path: path.into(), time, size: m.len(), stamp }).is_some()
-            && self.notes.contains_key(path);
-        self.notes.insert(path.into(), Arc::new(Note::read(path, time, text_of(b))));
-        if known {
-            self.relink(path);
-        } else {
-            self.connect();
+        let known = self.files.insert(path.into(), File { path: path.into(), time, size: m.len(), stamp }).is_some();
+        let was = self.notes.contains_key(path);
+        if let Some(t) = text {
+            self.notes.insert(path.into(), Arc::new(Note::read(path, time, t)));
+        }
+        match is_note(path) {
+            true if known && was => self.relink(path),
+            false if known => {}
+            _ => self.arrived(path),
         }
     }
     /// Ticks a to-do off, or not after all. False if it isn't there any more.
@@ -1490,6 +1557,17 @@ pub(crate) fn in_parts<T: Sync, U: Send>(all: &[T], least: usize, work: impl Fn(
         let l: Vec<_> = all.chunks(all.len().div_ceil(n)).map(|c| s.spawn(move || work(c))).collect();
         l.into_iter().flat_map(|t| t.join().unwrap()).collect()
     })
+}
+/// The ones closest to the top come first.
+fn nearest_first(l: &mut [String]) {
+    l.sort_by(|a, b| (a.matches('/').count(), a.len()).cmp(&(b.matches('/').count(), b.len())).then_with(|| a.cmp(b)));
+}
+/// What a link says, without its brackets, its heading and the words shown for it.
+fn link_name(link: &str) -> Option<String> {
+    let l = link.trim().trim_start_matches('!').trim_start_matches("[[").trim_end_matches("]]");
+    let l = l.split(['|', '#']).next()?.trim().replace('\\', "/");
+    let l = l.trim_start_matches('/');
+    (!l.is_empty()).then(|| l.to_string())
 }
 fn is_note(path: &str) -> bool {
     let b = path.as_bytes();
@@ -1741,6 +1819,34 @@ mod tests {
         (root, v)
     }
     const NOW: i64 = 1798106400; // 24 December 2026, 10:00
+    /// Adding files one by one leads to the same links as reading the whole folder again.
+    #[test]
+    fn a_new_file_is_found_without_reading_everything_again() {
+        let (root, mut v) = world();
+        for (p, t) in [
+            ("World/Places/Harbour.md", "See [[Frostgate]], [[later]], ![[Shot.PNG]] and [[Files/World/Shot.png|it]].\n"),
+            ("Files/World/Shot.png", "x"),
+            ("Files/Shot.png", "x"),
+            ("Later.md", "Back to [[Harbour#Top]].\n"),
+            ("World/Places/later.md", "The nearer one.\n"),
+            ("Files/A b/face.png", "x"),
+            ("Odd.MD", "[[face.png]]\n"),
+            ("Files/Poster/notes.txt", "x"),
+        ] {
+            v.create(p, t.as_bytes()).unwrap();
+            let (names, out, back) = (v.names.clone(), v.out.clone(), v.back.clone());
+            let (files, folders) = (v.files.keys().cloned().collect::<Vec<_>>(), v.folders.clone());
+            v.connect();
+            assert_eq!(names, v.names, "names after {p}");
+            assert_eq!(out, v.out, "links after {p}");
+            assert_eq!(back, v.back, "links back after {p}");
+            assert!(!v.refresh(), "the folder isn't as it was thought to be after {p}");
+            assert_eq!(files, v.files.keys().cloned().collect::<Vec<_>>());
+            assert_eq!(folders, v.folders);
+        }
+        assert_eq!(v.linked("shot.png", "Inbox.md").as_deref(), Some("Files/Shot.png"));
+        let _ = fs::remove_dir_all(root);
+    }
     #[test]
     fn reads() {
         let (root, v) = world();

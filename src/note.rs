@@ -176,9 +176,7 @@ impl Pen<'_> {
         let e = self.em;
         let b = r(x, self.y, w, e * 3.0);
         self.target(vec![b], to, true, e * 0.6);
-        let at = self.o.parts.len();
         self.part(b, Look2::Fill(e * 0.6, white(0.07)));
-        let _ = at;
         self.part(r(x + e * 0.9, self.y + e * 0.9, e * 1.2, e * 1.2), Look2::Icon(icon, white(0.95)));
         let ty = font(e).lines(1).height(1.35);
         let aw = if about.is_empty() { 0.0 } else { self.a.g.wide(about, font(e * 0.86)) + e };
@@ -895,7 +893,7 @@ impl NotePage {
         let line = line.unwrap_or_else(|| {
             if self.scroll.to < a.g.h * 0.25 { n.body } else { self.line_at(self.scroll.to + self.near(a)).round() as usize }
         });
-        self.ed = Some(Editor::new(&n.text, n.body, line));
+        self.ed = Some(Editor::new(&n.text, line));
         a.ui.focus = 0;
         a.sound(Sound::Choose);
     }
@@ -971,9 +969,6 @@ impl View for NotePage {
     }
     fn about(&self) -> Option<String> {
         Some(self.path.clone())
-    }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
     }
     fn typing(&self) -> bool {
         self.ed.is_some()
@@ -1055,7 +1050,7 @@ impl View for NotePage {
             if !calm {
                 self.draw_bar(a, 0.0);
             }
-            let (x, y) = a.ui.mouse();
+            let (x, y) = a.ui.mouse_once();
             if a.ui.under(x, y).is_some_and(|s| s.id == id("page text")) {
                 let all = r(0.0, 0.0, a.g.w, a.g.h);
                 a.text_here(all);
@@ -1357,9 +1352,8 @@ impl View for NotePage {
         false
     }
     fn mouse(&mut self, a: &mut App, m: Mouse) -> bool {
-        let p = self.path.clone();
         match &mut self.ed {
-            Some(e) => e.mouse(a, &p, m),
+            Some(e) => e.mouse(a, m),
             None => {
                 if let Mouse::Move(..) = m {
                     self.bar = self.bar.max(a.t - 0.85);
@@ -1550,7 +1544,7 @@ impl App {
     pub fn in_editor_at(&mut self, f: impl Fn(&mut Editor, &mut App, &str) + 'static) {
         let Some(i) = self.views.iter().rposition(|l| !l.closing && l.view.as_ref().is_some_and(|v| v.name() == "editor")) else { return };
         self.with(i, |v, a| {
-            if let Some(p) = v.any().and_then(|p| p.downcast_mut::<NotePage>()) {
+            if let Some(p) = kind_of::<NotePage>(v) {
                 let path = p.path.clone();
                 if let Some(e) = &mut p.ed {
                     f(e, a, &path);

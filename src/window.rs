@@ -57,6 +57,8 @@ pub enum Got {
     /// Something happened in a small window, or it got or lost the keys.
     Pane(Which, Event),
     PaneFront(Which, bool),
+    /// Alt+F4 in one of them.
+    PaneShut(Which),
     /// There's another screen, or one less.
     Screens,
     /// The sign beside the clock was pressed; with the right button?
@@ -800,7 +802,8 @@ struct Run {
     swallow: bool,
     files_at: f64,
     save_at: f64,
-    unsaved: bool,
+    /// When something last couldn't be saved.
+    unsaved: f64,
     load: Load,
     before: WINDOWPLACEMENT,
     games: (mpsc::Sender<things::Found>, mpsc::Receiver<things::Found>),
@@ -999,6 +1002,7 @@ impl Run {
                     }
                 }
                 Got::Hot(2) => self.quick(),
+                Got::Hot(3) => self.a.snip(),
                 Got::Hot(4) => unsafe {
                     let w = GetForegroundWindow();
                     let on = !self.a.os.is_on_top(w.0 as isize);
@@ -1036,6 +1040,7 @@ impl Run {
                         self.in_front(false, t);
                     }
                 }
+                Got::PaneShut(w) => self.a.close_pane(w),
                 Got::Screens => self.screens(),
                 Got::Sign(menu) => self.sign(menu),
                 Got::Close => {
@@ -1084,20 +1089,41 @@ impl Run {
         if self.files_at > 0.0 && t >= self.files_at {
             self.files_at = 0.0;
             self.a.event(Event::Files);
+            // A note couldn't be read just now: soon again, then less and less often.
+            if self.a.v.missed > 0 {
+                self.files_at = t + (1.5 * self.a.v.missed as f64).min(60.0);
+            }
             self.due = 0.0;
+        }
+        for l in [&mut self.a.log, &mut self.a.os.log, &mut self.a.songs.log] {
+            // They're for tests and for finding mistakes: only the last of it is worth keeping.
+            if l.len() > 600 {
+                l.drain(..300);
+            }
         }
         if self.a.s.dirty && t >= self.save_at {
             self.save_at = t + 3.0;
             self.a.save_sounds();
-            if let Err(e) = self.a.s.save().and_then(|_| self.a.practise.learned.save()) {
-                if !std::mem::replace(&mut self.unsaved, true) {
-                    self.a.toasts.problem(format!("Your settings can't be saved: {}. I'll keep trying.", crate::change::why(&e)));
-                }
-                self.save_at = t + 30.0;
-                self.a.log.push(format!("settings: {e}"));
-            } else {
-                self.unsaved = false;
+            if t - self.unsaved > 90.0 {
+                self.unsaved = f64::MIN;
             }
+            if let Err(e) = self.a.s.save().and_then(|_| self.a.practise.learned.save()) {
+                self.a.log.push(format!("settings: {e}"));
+            }
+        }
+        // They're written on the side, so this is where it turns out that one couldn't be.
+        for (p, e) in crate::later::wrong() {
+            let name = p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+            let ours = matches!(name.as_str(), "settings" | "practise");
+            if std::mem::replace(&mut self.unsaved, t) == f64::MIN {
+                let what = if ours { "Your settings" } else { &format!("“{name}”") };
+                let more = if ours { " I'll keep trying." } else { "" };
+                self.a.toasts.problem(format!("{what} can't be saved: {}.{more}", crate::change::why(&e)));
+            }
+            if ours {
+                (self.a.s.dirty, self.a.practise.learned.dirty, self.save_at) = (true, true, t + 30.0);
+            }
+            self.a.log.push(format!("{name}: {e}"));
         }
         if !self.still.1 && t - self.still.0 > 3.0 && self.a.pics.waiting == 0 {
             self.still.1 = true;
@@ -1634,11 +1660,12 @@ impl Run {
         let strip = self.a.strip();
         let spots: Vec<R> = self.a.ui.spots.iter().filter(|s| s.r.y < strip && s.r.x > -50.0).map(|s| s.r).collect();
         let grab = self.a.in_front && self.a.top_view().is_some_and(|v| v.grabs());
+        let at = self.a.ui.mouse_once();
         let want = if self.a.no_mouse || grab {
             None
-        } else if self.a.text_under && !spots.iter().any(|s| s.has(self.a.ui.mouse().0, self.a.ui.mouse().1)) {
+        } else if self.a.text_under && !spots.iter().any(|s| s.has(at.0, at.1)) {
             Some(IDC_IBEAM)
-        } else if self.a.ui.under(self.a.ui.mouse().0, self.a.ui.mouse().1).is_some_and(|s| s.act.some()) {
+        } else if self.a.ui.under(at.0, at.1).is_some_and(|s| s.act.some()) {
             Some(IDC_HAND)
         } else {
             Some(IDC_ARROW)
@@ -1731,6 +1758,7 @@ impl Run {
         if let Err(e) = self.a.s.save() {
             self.a.log.push(format!("settings: {e}"));
         }
+        crate::later::settle(None);
     }
     fn hotkey(&mut self) {
         for n in [1, 2, 3, 4] {
@@ -2224,7 +2252,7 @@ pub fn run(o: Start) -> Result<()> {
             swallow: true,
             files_at: 0.0,
             save_at: 0.0,
-            unsaved: false,
+            unsaved: f64::MIN,
             load: Load::default(),
             before,
             games: mpsc::channel(),

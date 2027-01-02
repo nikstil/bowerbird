@@ -371,7 +371,7 @@ impl App {
             self.toasts.plain(format!("{a} is linked with {b} already."));
             return false;
         }
-        let done = self.change(from, &format!("{a} is linked with {b}"), |t| Some(with_related(t, &b)));
+        let done = self.change(from, &format!("{a} isn't linked with {b} any more."), |t| Some(with_related(t, &b)));
         if done {
             self.s.add("linked");
             self.check_trophies();

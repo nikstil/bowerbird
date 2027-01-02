@@ -45,6 +45,9 @@ impl View for CityPage {
     fn key(&mut self, a: &mut App, p: Press) -> bool {
         page_key(a, &mut self.body, p)
     }
+    fn changed(&mut self, _a: &mut App) {
+        self.read = false;
+    }
     fn draw(&mut self, a: &mut App) {
         if !self.read {
             self.read = true;

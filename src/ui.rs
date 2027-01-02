@@ -1,18 +1,23 @@
 //! What's focused, what's under the pointer, and everything that glides. Whatever is drawn as a button also leaves a Spot here.
-use crate::base::Within;
+use crate::base::{Quick, QuickMap, Within};
 use crate::{
     app::App,
     gfx::{Gfx, R},
 };
 use std::{
-    collections::HashMap,
     hash::{Hash, Hasher},
     rc::Rc,
     sync::LazyLock,
 };
 
-/// A name for something on the screen, the same in every frame.
+/// A name for something on the screen, the same in every frame. Not for anything that's kept on the disk: see `kept_id`.
 pub fn id(of: impl Hash) -> u64 {
+    let mut h = Quick::default();
+    of.hash(&mut h);
+    h.finish() | 1
+}
+/// The same number for the same thing in every version of the app, for what's kept under it on the disk.
+pub fn kept_id(of: impl Hash) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
     of.hash(&mut h);
     h.finish() | 1
@@ -221,6 +226,8 @@ pub struct Ui {
     pub dt: f32,
     /// Windows is set to show no animations.
     pub calm: bool,
+    /// Draw the flight in full also without a graphics chip, for a picture to show.
+    pub fine: bool,
     /// How long movements take: 1 is as they were made.
     pub pace: f32,
     pub focus: u64,
@@ -255,7 +262,7 @@ pub struct Ui {
     pub off: bool,
     /// The focus stays where it is, although its button isn't there for the moment.
     pub hold: bool,
-    ways: HashMap<u64, Known>,
+    ways: QuickMap<u64, Known>,
     /// How long the screen shows one picture, in seconds.
     pub every: f64,
     pub frame: u64,
@@ -331,7 +338,6 @@ impl Ui {
             self.focused_at = self.t;
         }
     }
-    /// The button at a place, the uppermost one if there are more.
     /// Where the mouse is. Whoever asks while drawing gets a new picture each time it moves.
     pub fn mouse(&self) -> (f32, f32) {
         self.minds.set(true);
@@ -344,6 +350,7 @@ impl Ui {
     pub fn mouse_to(&mut self, at: (f32, f32)) {
         self.mouse = at;
     }
+    /// The button at a place, the uppermost one if there are more.
     pub fn under(&self, x: f32, y: f32) -> Option<&Spot> {
         let top = self.top;
         self.spots.iter().rev().find(|s| s.layer == top && s.r.has(x, y) && s.seen.is_none_or(|c| c.has(x, y)))
@@ -550,5 +557,32 @@ impl Scroll {
         } else if to + after > self.to + view {
             self.to = (to + after - view).min(from - before);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What's on people's disks is found by these, so a new version of Rust mustn't change them.
+    #[test]
+    fn kept_numbers_stay_the_same() {
+        assert_eq!(kept_id(("card", 1u32)), 9_775_364_301_744_130_335);
+    }
+    /// Names that are much alike still get numbers of their own.
+    #[test]
+    fn no_two_things_have_the_same_number() {
+        let mut all = std::collections::HashSet::new();
+        for kind in ["tile", "tile ", "til", "card", "", "a", "aaaaaaaa", "aaaaaaaaa"] {
+            for i in 0..40_000u32 {
+                assert!(all.insert(id((kind, i)) >> 1));
+                assert!(all.insert(id((kind, i, 7u8)) >> 1));
+                assert!(all.insert(id((kind, u64::from(i) << 32)) >> 1) || i == 0);
+            }
+        }
+        // And they're spread evenly, as the maps count on.
+        let mut low = [0u32; 256];
+        (0..100_000usize).for_each(|i| low[(id(("row", i)) >> 1) as usize % 256] += 1);
+        assert!(low.iter().all(|n| (290..500).contains(n)), "{low:?}");
     }
 }

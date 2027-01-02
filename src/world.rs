@@ -502,7 +502,7 @@ const TROPHIES: [(&str, &str, &str, &str, Count, usize); 49] = [
     ("quickbar", "bronze", "Faster than a mouse", "Use the quick bar 10 times.", |s| s.n("quickbar"), 10),
     ("wheel", "bronze", "Colour theory", "See what goes with a colour.", |s| s.n("wheel"), 1),
     ("healthy", "silver", "Clean bill of health", "Have a check-up find nothing wrong in your notes.", |s| s.n("in order"), 1),
-    ("explorer", "gold", "Tried everything", "Try every new thing there is.", |s| s.tried.0, 36),
+    ("explorer", "gold", "Tried everything", "Try 36 of the new things.", |s| s.tried.0, 36),
     ("kinds", "silver", "A bit of everything", "Have one of every kind of World note.", |s| s.kinds.iter().filter(|k| **k > 0).count(), 8),
     ("places", "silver", "Well travelled", "Have 10 places.", |s| s.kinds[0], 10),
     ("characters", "silver", "Crowded tavern", "Have 10 characters.", |s| s.kinds[1], 10),

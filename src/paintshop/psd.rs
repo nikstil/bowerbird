@@ -29,6 +29,8 @@ pub struct Psd {
     wide: bool,
     /// The layers, the top one first.
     pub layers: Vec<Layer>,
+    /// The first extra channel says what can be seen through. Otherwise it's only a selection that was saved.
+    see_through: bool,
     merged: usize,
     data: Vec<u8>,
 }
@@ -109,8 +111,11 @@ impl Psd {
         let section = a.len(wide).ok_or(BROKEN)?;
         let after = a.i.checked_add(section).filter(|e| *e <= data.len()).ok_or(BROKEN)?;
         let mut layers = vec![];
+        let mut see_through = false;
         if section > 0 && a.len(wide).ok_or(BROKEN)? > 0 {
-            let count = (a.u16().ok_or(BROKEN)? as i16).unsigned_abs() as usize;
+            let count = a.u16().ok_or(BROKEN)? as i16;
+            see_through = count < 0;
+            let count = count.unsigned_abs() as usize;
             if count > 4000 {
                 return Err(BROKEN);
             }
@@ -187,7 +192,7 @@ impl Psd {
                 depth += 1;
             }
         }
-        Ok(Psd { w, h, mode, channels, wide, layers, merged: after, data })
+        Ok(Psd { w, h, mode, channels, wide, layers, see_through, merged: after, data })
     }
     /// One channel of a layer as plain bytes.
     fn channel(&self, at: usize, len: usize, w: usize, h: usize) -> Option<Vec<u8>> {
@@ -226,6 +231,21 @@ impl Psd {
             _ => 3,
         }
     }
+    /// The channels put together to points.
+    fn coloured(&self, planes: &[Vec<u8>], alpha: Option<&Vec<u8>>, w: usize, h: usize) -> Vec<u8> {
+        let mut px = vec![255; w * h * 4];
+        crate::base::by_rows(&mut px, w * 4, |y, row| {
+            for (x, to) in row.chunks_exact_mut(4).enumerate() {
+                let i = y * w + x;
+                let c = self.colour(planes, i);
+                to[..3].copy_from_slice(&c[..3]);
+                if let Some(a) = alpha {
+                    to[3] = a[i];
+                }
+            }
+        });
+        px
+    }
     /// A layer's points, in its own rectangle.
     pub fn points(&self, l: &Layer) -> Option<Art> {
         let (top, left, bottom, right) = l.rect;
@@ -236,12 +256,7 @@ impl Psd {
         let find = |id: i16| l.channels.iter().find(|c| c.0 == id).and_then(|c| self.channel(c.1, c.2, w, h));
         let planes: Vec<Vec<u8>> = (0..self.colour_planes()).map(|n| find(n as i16).unwrap_or_else(|| vec![0; w * h])).collect();
         let alpha = find(-1);
-        let mut px = Vec::with_capacity(w * h * 4);
-        for i in 0..w * h {
-            let c = self.colour(&planes, i);
-            px.extend([c[0], c[1], c[2], alpha.as_ref().map_or(255, |a| a[i])]);
-        }
-        Some(Art { w: w as u32, h: h as u32, px })
+        Some(Art { w: w as u32, h: h as u32, px: self.coloured(&planes, alpha.as_ref(), w, h) })
     }
     /// What the file looks like with everything as you saved it.
     pub fn flat(&self) -> Option<Art> {
@@ -271,13 +286,8 @@ impl Psd {
             }
             _ => return None,
         }
-        let alpha = planes.get(self.colour_planes()).filter(|_| !self.layers.is_empty());
-        let mut px = Vec::with_capacity(w * h * 4);
-        for i in 0..w * h {
-            let c = self.colour(&planes, i);
-            px.extend([c[0], c[1], c[2], alpha.map_or(255, |a| a[i])]);
-        }
-        Some(Art { w: self.w, h: self.h, px })
+        let alpha = planes.get(self.colour_planes()).filter(|_| self.see_through);
+        Some(Art { w: self.w, h: self.h, px: self.coloured(&planes, alpha, w, h) })
     }
     /// The layers that make up the one at `i`: itself, or everything in the folder that shows.
     fn parts(&self, i: usize) -> Vec<usize> {

@@ -97,6 +97,21 @@ fn plain_line(line: &str) -> (String, Vec<Mark>) {
     }
     (out, marks)
 }
+/// The same, kept for the next picture: taking the text of every card apart in each one adds up on a full board.
+fn blocks_of(text: &str) -> Rc<Vec<Block>> {
+    thread_local!(static KEPT: std::cell::RefCell<std::collections::HashMap<String, Rc<Vec<Block>>>> = std::cell::RefCell::default());
+    KEPT.with_borrow_mut(|k| {
+        if let Some(l) = k.get(text) {
+            return l.clone();
+        }
+        if k.len() > 1500 {
+            k.clear();
+        }
+        let l = Rc::new(blocks(text));
+        k.insert(text.into(), l.clone());
+        l
+    })
+}
 fn blocks(text: &str) -> Vec<Block> {
     let base = font(TEXT).height(1.45).lines(0);
     let mut l: Vec<Block> = vec![];
@@ -143,17 +158,17 @@ impl App {
     /// How high a card has to be for all of its text.
     pub fn card_height(&self, text: &str, w: f32) -> f32 {
         let room = (w - PAD.0 * 2.0).max(20.0);
-        let sum: f32 = blocks(text).iter().map(|b| b.above + self.g.rich(&b.text, &b.marks, b.t, (room - b.in_).max(10.0)).h).sum();
+        let sum: f32 = blocks_of(text).iter().map(|b| b.above + self.g.rich(&b.text, &b.marks, b.t, (room - b.in_).max(10.0)).h).sum();
         (sum + PAD.1 * 2.0).max(TEXT * 1.45 + PAD.1 * 2.0)
     }
     fn card_text(&mut self, text: &str, b: R, ink: Colour, s: f32) {
-        let l = blocks(text);
+        let l = blocks_of(text);
         let room = (b.w - PAD.0 * 2.0).max(20.0);
         let soft = |k: f32| [ink[0], ink[1], ink[2], ink[3] * k];
         let mut y = b.y + PAD.1;
         // Too small to read: lines instead of letters.
         if TEXT * s < 4.2 {
-            for x in &l {
+            for x in l.iter() {
                 let h = x.t.size * 1.4;
                 let long = x.text.chars().count() as f32 * x.t.size * 0.5;
                 let lines = (long / (room - x.in_)).ceil().within(1.0, 40.0) as u32;
@@ -169,7 +184,7 @@ impl App {
             }
             return;
         }
-        for x in &l {
+        for x in l.iter() {
             y += x.above;
             if y > b.bottom() - 4.0 {
                 break;
@@ -222,8 +237,14 @@ impl App {
                 self.g.text(label, at.x + 4.0, at.y - size * 1.6, font(size).bold(), at.w.max(120.0), [c[0], c[1], c[2], 0.95 * k]);
             }
         }
+        // Where each card is in the list. (Looking both ends up by going through all cards adds up with many lines.)
+        let index: std::collections::HashMap<&str, usize> = if b.edges.is_empty() {
+            Default::default()
+        } else {
+            b.nodes.iter().enumerate().rev().map(|(i, n)| (n.id.as_str(), i)).collect()
+        };
         for e in &b.edges {
-            let (Some(i), Some(j)) = (b.find(&e.from.0), b.find(&e.to.0)) else { continue };
+            let (Some(&i), Some(&j)) = (index.get(e.from.0.as_str()), index.get(e.to.0.as_str())) else { continue };
             let k = if bright(i) && bright(j) { 1.0 } else { 0.1 };
             self.board_line(e, place(i), place(j), s, k, false);
         }

@@ -323,6 +323,13 @@ impl BoardPage {
         self.from = self.board.nodes.iter().map(|n| (n.id.clone(), n.at)).collect();
         self.from_t = a.t;
     }
+    /// What the mouse held may be gone now, so it lets go.
+    fn let_go(&mut self) {
+        self.doing = Doing::Nothing;
+        self.guides.clear();
+        self.linking = None;
+        self.lifted = false;
+    }
     pub(super) fn step_back(&mut self, a: &mut App, back: bool) {
         self.stop_typing(a);
         let from = if back { self.undo.pop() } else { self.redo.pop() };
@@ -336,6 +343,7 @@ impl BoardPage {
         }
         self.on.retain(|i| self.board.find(i).is_some());
         self.line = None;
+        self.let_go();
         a.sound(if back { Sound::Back } else { Sound::Choose });
         self.touch(a);
     }
@@ -482,7 +490,7 @@ impl BoardPage {
             return a.sound(Sound::End);
         }
         a.sound(Sound::Close);
-        self.lifted = false;
+        self.let_go();
         self.touch(a);
     }
     /// What you do with the one you're on: write in it, look at it or open it.
@@ -938,9 +946,6 @@ impl View for BoardPage {
     fn name(&self) -> &'static str {
         "board"
     }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
-    }
     fn typing(&self) -> bool {
         self.typing.is_some()
     }
@@ -992,6 +997,7 @@ impl View for BoardPage {
             self.saved = t;
             self.board = b;
             self.on.retain(|i| self.board.find(i).is_some());
+            self.let_go();
         }
     }
     fn hints(&self, a: &App) -> Vec<(Cap, &'static str)> {

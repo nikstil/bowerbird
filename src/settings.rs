@@ -755,7 +755,7 @@ impl Settings {
                     line(
                         "version",
                         "Version",
-                        "Everything stays on this computer. Only the websites you open in the app go online.",
+                        "Your notes stay on this computer. What goes online, and when, is under Privacy.",
                         Has::Text(env!("CARGO_PKG_VERSION").into()),
                         |_, _| {},
                     ),

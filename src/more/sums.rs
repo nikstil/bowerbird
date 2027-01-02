@@ -323,9 +323,6 @@ impl View for SumsPage {
     fn name(&self) -> &'static str {
         "sums"
     }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
-    }
     fn state(&self) -> String {
         format!("{}: {}", SUMS[self.on].name, self.shown.iter().map(|r| format!("{} = {}", r.0, r.1)).collect::<Vec<_>>().join("; "))
     }
@@ -373,7 +370,7 @@ impl View for SumsPage {
             let typed = r(edge, cy, left - size * 2.5, each);
             let k = id(("sum value", i));
             a.ui.put(&a.g, k, typed, Act::Tell(TYPE + i as u32));
-            self.body.at(k, cy - top, each);
+            self.body.at(k, cy - top, cy - top + each);
             a.ring(k, typed, 12.0 * u);
             a.small(id(("sum less", i)), minus, "−", None, false, Act::Tell(LESS + i as u32));
             a.small(id(("sum more", i)), plus, "+", None, false, Act::Tell(MORE + i as u32));
@@ -387,7 +384,7 @@ impl View for SumsPage {
             let key = id(("sum row", i));
             a.ui.row = 40 + i as u32;
             a.ui.put(&a.g, key, row, Act::Tell(COPY + i as u32));
-            self.body.at(key, cy - top, line + 6.0 * u);
+            self.body.at(key, cy - top, cy - top + line + 6.0 * u);
             a.g.block(row, 10.0 * u, white(if a.ui.lit(key) { 0.12 } else { 0.05 }));
             let ty = cy + line / 2.0 - a.m(9.0, 12.0);
             a.g.text(name, x + 14.0 * u, ty, font(a.m(13.0, 17.0)), rw * 0.36, white(0.75));
@@ -403,8 +400,7 @@ impl View for SumsPage {
             k if k >= COPY => {
                 if let Some(row) = self.shown.get((k - COPY) as usize) {
                     let v = row.1.clone();
-                    a.copy_text(&v, "Copied.");
-                    a.sound(Sound::Select);
+                    a.copy_text(&v, &v);
                 }
             }
             k if k >= TYPE => {

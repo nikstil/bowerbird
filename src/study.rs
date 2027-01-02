@@ -395,9 +395,6 @@ impl View for StudyPage {
     fn name(&self) -> &'static str {
         "study"
     }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
-    }
     fn state(&self) -> String {
         match (&self.result, self.tab) {
             (Some(r), _) => format!("{}: had {} | left out {}", r.topic.title, r.said.join(", "), r.missed.join(", ")),

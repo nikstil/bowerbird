@@ -282,6 +282,11 @@ impl App {
         }
         let mut read = std::mem::take(&mut self.times.read);
         read.retain(|p, _| self.v.notes.contains_key(p));
+        let new: Vec<(&String, i64, &str)> = (self.v.notes.iter())
+            .filter(|(p, n)| !(p.starts_with("Templates/") || p.starts_with("World/")) && read.get(*p).is_none_or(|r| r.0 != n.time))
+            .map(|(p, n)| (p, n.time, &*n.text))
+            .collect();
+        read.extend(crate::vault::in_parts(&new, 60, |l| l.iter().map(|(p, t, x)| ((*p).clone(), (*t, read_note(x, now)))).collect()));
         for (p, n) in &self.v.notes {
             if p.starts_with("Templates/") || p.starts_with("World/") || lines.iter().any(|l| l.id == *p) {
                 continue;
@@ -395,7 +400,7 @@ impl App {
                 pos: at.middle(),
                 title,
                 about,
-                src: c.picture.clone().map(|p| Src::File(p, 0)),
+                src: c.picture.as_ref().map(|p| self.pics.file(p)),
                 era: None,
                 path: d.id.clone(),
                 line: Some(c.line),

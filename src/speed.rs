@@ -169,9 +169,6 @@ impl View for Speed {
     fn name(&self) -> &'static str {
         "speed"
     }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
-    }
     fn state(&self) -> String {
         format!(
             "{} seconds, {}",

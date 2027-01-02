@@ -85,6 +85,8 @@ pub struct Scape {
     pub live: live::Live,
     /// When it goes quiet by itself.
     pub until: Option<f64>,
+    /// A scene set that, not you.
+    pub by_scene: bool,
     /// Lightning: when, how near and on which side.
     pub struck: Option<(f64, f32, f32)>,
 }
@@ -166,6 +168,7 @@ impl App {
     /// Fades out after so many minutes, together with whatever else plays here. None: not any more.
     pub fn sleep_in(&mut self, minutes: Option<u32>) {
         self.scape.until = minutes.map(|m| self.t + m as f64 * 60.0);
+        self.scape.by_scene = false;
         if let Some(m) = minutes {
             self.s.scape.sleep = m;
             self.s.dirty = true;

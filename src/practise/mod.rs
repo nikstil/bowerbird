@@ -44,6 +44,9 @@ pub struct Learned {
     path: PathBuf,
     #[serde(skip)]
     pub dirty: bool,
+    /// The file couldn't be read at the start, so it isn't kept as the spare.
+    #[serde(skip)]
+    broken: bool,
     /// Goes up with every answer.
     #[serde(skip)]
     pub turn: u64,
@@ -52,8 +55,10 @@ impl Learned {
     pub fn load(folder: &Path) -> Learned {
         let path = folder.join("practise.json");
         let read = |p: &Path| fs::read(p).ok().and_then(|b| serde_json::from_slice::<Learned>(&b).ok());
-        let mut l = read(&path).or_else(|| read(&path.with_extension("bak"))).unwrap_or_default();
-        l.path = path;
+        let own = read(&path);
+        let broken = own.is_none();
+        let mut l = own.or_else(|| read(&path.with_extension("bak"))).unwrap_or_default();
+        (l.path, l.broken) = (path, broken);
         l
     }
     /// Writes a new file first and then swaps it in, so a power cut can't leave half a file.
@@ -61,15 +66,9 @@ impl Learned {
         if !self.dirty || self.path.as_os_str().is_empty() {
             return Ok(());
         }
-        if let Some(f) = self.path.parent() {
-            fs::create_dir_all(f)?;
-        }
-        let new = self.path.with_extension("new");
-        fs::write(&new, serde_json::to_vec(self)?)?;
-        if self.path.exists() {
-            let _ = fs::copy(&self.path, self.path.with_extension("bak"));
-        }
-        fs::rename(&new, &self.path)?;
+        let (to, b, whole) = (self.path.clone(), serde_json::to_vec(self)?, !self.broken);
+        crate::later::write(&self.path, move || crate::base::put_with_spare(&to, &b, whole && crate::base::is_whole(&to)))?;
+        self.broken = false;
         self.dirty = false;
         Ok(())
     }
@@ -389,7 +388,7 @@ impl App {
         let seed = crate::paint::seed_of(&d.name) as usize;
         match pics.len() {
             0 => Src::Paint(["facets", "contours", "lights", "ribbons", "halo"][seed % 5], d.name.clone(), Some(seed / 5 % 12)),
-            n => Src::File(pics[seed % n].clone(), 0),
+            n => self.pics.file(pics[seed % n]),
         }
     }
     pub fn deck_called(&mut self, id: &str) -> Option<Rc<Deck>> {
@@ -412,8 +411,9 @@ impl App {
                     }
                     let line = format!("- {q} :: {w}");
                     let name = stem(&p).to_string();
-                    a.change(&p, &format!("A card was added to {name}."), |t| {
+                    a.change(&p, &format!("The card is out of {name} again."), |t| {
                         let line = line.as_str();
+                        let nl = if t.contains("\r\n") { "\r\n" } else { "\n" };
                         Some(match t.lines().position(|l| l.trim() == "## Cards") {
                             Some(at) => {
                                 let mut l: Vec<&str> = t.lines().collect();
@@ -425,9 +425,9 @@ impl App {
                                     end -= 1;
                                 }
                                 l.insert(end, line);
-                                l.join("\n") + "\n"
+                                l.join(nl) + nl
                             }
-                            None => format!("{}\n\n## Cards\n{line}\n", t.trim_end()),
+                            None => format!("{}{nl}{nl}## Cards{nl}{line}{nl}", t.trim_end()),
                         })
                     });
                     if !a.practise.learned.own.contains(&p) {

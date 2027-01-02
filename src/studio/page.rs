@@ -360,7 +360,7 @@ impl App {
     fn in_studio(&mut self, f: impl FnOnce(&mut Studio, &mut App)) {
         let Some(i) = self.views.iter().position(|v| v.view.as_ref().is_some_and(|v| v.name() == "studio")) else { return };
         let Some(mut v) = self.views[i].view.take() else { return };
-        if let Some(s) = v.any().and_then(|x| x.downcast_mut::<Studio>()) {
+        if let Some(s) = kind_of::<Studio>(&mut *v) {
             f(s, self);
         }
         if let Some(l) = self.views.get_mut(i) {
@@ -1587,9 +1587,13 @@ impl Studio {
             // It's kept beside the others until the app is closed, so it can come back.
             let gone = p.with_extension("gone");
             if std::fs::rename(&p, &gone).is_ok() {
+                a.bench.sets_changed();
                 a.ui.moving = true;
                 let p = p.clone();
-                a.undo_with(format!("The set {name} is back."), move |_| std::fs::rename(&gone, &p).is_ok());
+                a.undo_with(format!("The set {name} is back."), move |a| {
+                    a.bench.sets_changed();
+                    std::fs::rename(&gone, &p).is_ok()
+                });
                 a.toasts.plain("Deleted. Ctrl+Z brings it back.");
             }
         });
@@ -1718,9 +1722,6 @@ impl App {
 impl View for Studio {
     fn name(&self) -> &'static str {
         "studio"
-    }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
     }
     fn scene(&self, _a: &App) -> Option<Src> {
         Some(Src::Paint("ribbons", "Sound studio".into(), Some(7)))

@@ -582,16 +582,18 @@ impl TimesPage {
             }
         }
         let most = bins.iter().map(|x| x.0).max().unwrap_or(1).max(1) as f32;
-        for (i, (k, c)) in bins.into_iter().enumerate() {
-            if k > 0 {
-                let h = (b.h - 8.0 * u) * (0.25 + 0.75 * (k as f32 / most).sqrt());
-                a.g.block(
+        let all = r(b.x.floor(), b.y.floor(), b.w.ceil() + 1.0, b.h.ceil() + 1.0);
+        let same: Vec<(u32, [u32; 4])> = bins.iter().map(|x| (x.0, if x.0 > 0 { x.1.map(f32::to_bits) } else { [0; 4] })).collect();
+        a.g.resting(id(("times map", same, [b.x, b.y, b.w, b.h, u].map(f32::to_bits))), all, |g| {
+            for (i, (k, c)) in bins.iter().enumerate().filter(|x| x.1.0 > 0) {
+                let h = (b.h - 8.0 * u) * (0.25 + 0.75 * (*k as f32 / most).sqrt());
+                g.block(
                     r(b.x + i as f32 * b.w / n as f32 + 0.5 * u, b.bottom() - 4.0 * u - h, 3.0 * u, h),
                     1.5 * u,
                     [c[0], c[1], c[2], 0.9],
                 );
             }
-        }
+        });
         let half = a.g.w / 2.0 / self.wide(a, self.zoom);
         let at = |y: f32| b.x + ((y as f64 - from) / span) as f32 * b.w;
         let (x0, x1) = (at(self.mid - half).within(b.x, b.right() - 12.0 * u), at(self.mid + half).within(b.x + 12.0 * u, b.right()));
@@ -690,7 +692,10 @@ impl TimesPage {
     fn close_in(&mut self, a: &App) {
         let l = self.line();
         let n = l.entries.len();
-        let (from, to) = (l.entries[self.at.saturating_sub(5)].pos, l.entries[(self.at + 5).min(n - 1)].pos);
+        if n == 0 {
+            return;
+        }
+        let (from, to) = (l.entries[self.at.saturating_sub(5).min(n - 1)].pos, l.entries[(self.at + 5).min(n - 1)].pos);
         let span = ((to - from) as f32).max(3.0);
         let (lo, hi) = self.limits(a);
         self.to_zoom = (a.g.w / a.u * 0.8 / span).ln().within(lo, hi);
@@ -707,9 +712,6 @@ impl TimesPage {
 impl View for TimesPage {
     fn name(&self) -> &'static str {
         "times"
-    }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
     }
     fn state(&self) -> String {
         let l = self.line();
@@ -1025,10 +1027,11 @@ impl View for TimesPage {
             Key::Down if on_entry && !self.line().eras.is_empty() => {
                 // To the stretch it's in, or the nearest one.
                 let l = self.line();
-                let e = &l.entries[self.at];
-                let far = |x: &Era| if x.from <= e.pos && e.pos <= x.to { 0.0 } else { (x.from - e.pos).abs().min((x.to - e.pos).abs()) };
-                let i =
-                    e.era.unwrap_or_else(|| (0..l.eras.len()).min_by(|p, q| far(&l.eras[*p]).total_cmp(&far(&l.eras[*q]))).unwrap_or(0));
+                let i = l.entries.get(self.at).map_or(0, |e| {
+                    let far =
+                        |x: &Era| if x.from <= e.pos && e.pos <= x.to { 0.0 } else { (x.from - e.pos).abs().min((x.to - e.pos).abs()) };
+                    e.era.unwrap_or_else(|| (0..l.eras.len()).min_by(|p, q| far(&l.eras[*p]).total_cmp(&far(&l.eras[*q]))).unwrap_or(0))
+                });
                 a.sound(Sound::Move);
                 self.go_era(a, i);
             }

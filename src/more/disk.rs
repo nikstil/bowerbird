@@ -272,6 +272,8 @@ pub struct DiskPage {
     stale: bool,
     moved: Vec<(PathBuf, PathBuf)>,
     removed: Vec<PathBuf>,
+    /// Files are being moved right now.
+    busy: bool,
     body: Body,
 }
 impl DiskPage {
@@ -287,6 +289,7 @@ impl DiskPage {
             stale: true,
             moved: vec![],
             removed: vec![],
+            busy: false,
             body: Default::default(),
         }
     }
@@ -361,23 +364,26 @@ impl DiskPage {
         match self.job() {
             "Downloads sorter" => {
                 let Some(folder) = self.folder.clone() else { return };
-                let moved = plan(&folder).into_iter().filter(|(from, to)| {
-                    to.parent().is_some_and(|p| std::fs::create_dir_all(p).is_ok()) && !to.exists() && std::fs::rename(from, to).is_ok()
+                let work = move || -> Vec<(PathBuf, PathBuf)> {
+                    let there = |p: &Path| std::fs::create_dir_all(p).is_ok();
+                    plan(&folder)
+                        .into_iter()
+                        .filter(|(from, to)| to.parent().is_some_and(there) && !to.exists() && std::fs::rename(from, to).is_ok())
+                        .collect()
+                };
+                self.aside(a, work, |v, a, moved| {
+                    a.toasts.plain(format!("{} moved. “Put them back” undoes it.", amount(moved.len(), "file")));
+                    v.moved.extend(moved);
                 });
-                let before = self.moved.len();
-                self.moved.extend(moved);
-                a.toasts.plain(format!("{} moved. “Put them back” undoes it.", amount(self.moved.len() - before, "file")));
-                a.sound(Sound::Saved);
-                self.stale = true;
             }
             "Empty folders" => {
                 let Some(folder) = self.folder.clone() else { return };
-                let before = self.removed.len();
-                self.removed.extend(empty_folders(&folder).into_iter().filter(|p| std::fs::remove_dir(p).is_ok()));
-                let n = self.removed.len() - before;
-                a.toasts.plain(format!("{} removed. “Put them back” makes them again.", amount(n, "empty folder")));
-                a.sound(Sound::Saved);
-                self.stale = true;
+                let work =
+                    move || -> Vec<PathBuf> { empty_folders(&folder).into_iter().filter(|p| std::fs::remove_dir(p).is_ok()).collect() };
+                self.aside(a, work, |v, a, gone| {
+                    a.toasts.plain(format!("{} removed. “Put them back” makes them again.", amount(gone.len(), "empty folder")));
+                    v.removed.extend(gone);
+                });
             }
             "Checksum" => {
                 let Some(f) = a.os.choose("Choose a file", false, &[("Any file", "*.*")], false, None).into_iter().next() else { return };
@@ -391,6 +397,39 @@ impl DiskPage {
             }
             _ => {}
         }
+    }
+    /// Does something with many files away from the screen, then tells what came of it. If the page was closed meanwhile, a new one opens,
+    /// so it can still be put back.
+    fn aside<T: Send + 'static>(
+        &mut self,
+        a: &mut App,
+        work: impl FnOnce() -> T + Send + 'static,
+        then: impl FnOnce(&mut DiskPage, &mut App, T) + Send + 'static,
+    ) {
+        let end = |v: &mut DiskPage, a: &mut App, got: T| {
+            then(v, a, got);
+            a.sound(Sound::Saved);
+            v.stale = true;
+        };
+        if a.testing {
+            return end(self, a, work());
+        }
+        if std::mem::replace(&mut self.busy, true) {
+            return;
+        }
+        let on = self.job();
+        a.in_background(move || {
+            let got = work();
+            Box::new(move |a: &mut App| {
+                if a.with_view::<DiskPage, _>(|_, _| ()).is_none() {
+                    a.page(DiskPage::new(Some(on)));
+                }
+                a.with_view::<DiskPage, _>(|v, a| {
+                    v.busy = false;
+                    end(v, a, got);
+                });
+            })
+        });
     }
     /// Runs a slow job away from the screen. What it returns goes on top of what's listed.
     fn away(&mut self, a: &mut App, work: impl FnOnce() -> Line + Send + 'static) {
@@ -565,9 +604,12 @@ impl View for DiskPage {
             let cy = top + i as f32 * (each + 6.0 * u);
             let card = r(edge, cy, wide, each);
             let key = id(("disk row", i));
-            a.ui.row = 5 + i as u32;
+            self.body.at(key, cy - top, cy - top + each + 6.0 * u);
+            if i > 0 && !self.body.near(a, key, cy - top, cy - top + each) {
+                continue;
+            }
+            a.ui.row = 20 + i as u32;
             a.ui.put(&a.g, key, card, Act::Tell(ROW + i as u32));
-            self.body.at(key, cy - top, each + 6.0 * u);
             if cy > h || card.bottom() < y - each {
                 continue;
             }
@@ -618,7 +660,7 @@ impl View for DiskPage {
             n if n >= ROW => {
                 let Some(r) = self.rows.get((n - ROW) as usize).cloned() else { return };
                 if let Some(c) = r.copy {
-                    a.copy_text(&c, "Copied.");
+                    a.copy_text(&c, "it");
                 } else if let Some(p) = r.path {
                     a.os.reveal(&p);
                 }

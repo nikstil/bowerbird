@@ -348,7 +348,7 @@ impl View for RulesPage {
             let key = id(("rule", i));
             a.ui.row = 5 + i as u32;
             a.ui.put(&a.g, key, row, Act::Tell(FLIP + i as u32));
-            self.body.at(key, cy - top, each + gap);
+            self.body.at(key, cy - top, cy - top + each + gap);
             a.g.block(row, 10.0 * u, white(if a.ui.lit(key) { 0.13 } else { 0.06 }));
             let s = a.m(20.0, 26.0);
             let icon = if rule.off { "circle" } else { "circle-check" };

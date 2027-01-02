@@ -317,6 +317,10 @@ impl SkyPage {
         let keep = |list: &mut Vec<usize>, old: &Heaven| {
             *list = list.iter().filter_map(|i| same(&old.stars.get(*i).map(Star::key))).collect();
         };
+        // The one the mouse holds has another number now.
+        if let Some(Doing::Pull { star, .. }) = &mut self.doing {
+            *star = None;
+        }
         let old = self.sky.clone();
         keep(&mut self.extras.way, &old);
         let mut picked: Vec<usize> = self.extras.picked.iter().copied().collect();
@@ -688,12 +692,23 @@ impl SkyPage {
                 a.with_view::<SkyPage, _>(|v, a| v.press(a, READ));
             });
             if self.show.around.as_ref().is_none_or(|w| w.0 != s.path) {
+                // (By its path: the numbers are others once a note has changed.)
+                let p = s.path.clone();
                 o.add("waypoints", "Only what's around it", move |a| {
-                    a.with_view::<SkyPage, _>(|v, a| v.set_web(a, Some((i, 1))));
+                    a.with_view::<SkyPage, _>(|v, a| {
+                        if let Some(i) = v.star(&p) {
+                            v.set_web(a, Some((i, 1)));
+                        }
+                    });
                 });
             }
+            let p = s.path.clone();
             o.add("route", "The way to another note…", move |a| {
-                a.with_view::<SkyPage, _>(|v, a| v.ask_way(a, i));
+                a.with_view::<SkyPage, _>(|v, a| {
+                    if let Some(i) = v.star(&p) {
+                        v.ask_way(a, i);
+                    }
+                });
             });
             let p = s.path.clone();
             o.add("link-2", "Link it with…", move |a| a.choose_link(&p));
@@ -791,7 +806,7 @@ impl SkyPage {
         match self.open[i].clone() {
             Open::Alone(p) => a.choose_link(&p),
             Open::Named(l) => {
-                let said = format!("{} is linked with {}", stem(&l.from), stem(&l.to));
+                let said = format!("{} isn't linked with {} any more.", stem(&l.from), stem(&l.to));
                 if a.change(&l.from, &said, |t| link(t, &l)) {
                     a.s.add("linked");
                     a.sound(Sound::Tick);
@@ -873,7 +888,7 @@ impl SkyPage {
         if n == 0 {
             return a.sound(Sound::End);
         }
-        a.as_one(from, format!("{} made", amount(n, "link")));
+        a.as_one(from, if n == 1 { "The link is gone again." } else { "The links are gone again." });
         for _ in 0..n {
             a.s.add("linked");
         }
@@ -924,9 +939,6 @@ impl SkyPage {
 impl View for SkyPage {
     fn name(&self) -> &'static str {
         "sky"
-    }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
     }
     fn state(&self) -> String {
         let name = |i: usize| self.sky.stars.get(i).map_or("-", |s| &s.name);
@@ -1112,6 +1124,9 @@ impl View for SkyPage {
             n if (GROUND..STAR).contains(&n) => self.choose_ground(a, (n - GROUND) as usize),
             n if n >= STAR => {
                 let i = (n - STAR) as usize;
+                if i >= self.sky.stars.len() {
+                    return;
+                }
                 if a.ui.mods.1 && !a.ui.keys {
                     return self.pick(a, i);
                 }

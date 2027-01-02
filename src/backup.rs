@@ -141,9 +141,17 @@ fn all_files(at: &Path, list: &mut Vec<PathBuf>) {
         }
     }
 }
-/// Writes everything below a folder into one file. Words only: notes, boards and tables, without pictures. Returns how many files and how
-/// many bytes.
-fn write(from: &Path, to: &Path, words: bool) -> io::Result<(usize, u64)> {
+/// Writes everything below a folder into one file. Words only: notes, boards and tables, without pictures. Returns how many files, how many
+/// bytes, and how many files were too large or couldn't be read.
+fn write(from: &Path, to: &Path, words: bool) -> io::Result<(usize, u64, usize)> {
+    let part = to.with_extension("part");
+    let done = write_into(from, &part, words).and_then(|x| fs::rename(&part, to).map(|_| x));
+    if done.is_err() {
+        let _ = fs::remove_file(&part);
+    }
+    done
+}
+fn write_into(from: &Path, part: &Path, words: bool) -> io::Result<(usize, u64, usize)> {
     let mut l = vec![];
     all_files(from, &mut l);
     l.sort();
@@ -155,17 +163,18 @@ fn write(from: &Path, to: &Path, words: bool) -> io::Result<(usize, u64)> {
     if l.is_empty() {
         return Err(io::Error::other("there's nothing in the folder"));
     }
-    let part = to.with_extension("part");
-    let mut z = Zip::new(BufWriter::new(File::create(&part)?));
-    let (mut n, mut size) = (0, 0u64);
+    let mut z = Zip::new(BufWriter::new(File::create(part)?));
+    let (mut n, mut size, mut left) = (0, 0u64, 0);
     for p in l {
         // The file format ends at 4 GB and 65,535 files.
         let Ok(m) = p.metadata() else { continue };
         if m.len() > 1 << 30 || size + m.len() > 3_900_000_000 || n >= 65_000 {
+            left += 1;
             continue;
         }
         let mut b = Vec::with_capacity(m.len() as usize);
         if File::open(&p).and_then(|mut f| f.read_to_end(&mut b)).is_err() {
+            left += 1;
             continue;
         }
         let name = p.strip_prefix(from).unwrap_or(&p).to_string_lossy().replace('\\', "/");
@@ -175,18 +184,15 @@ fn write(from: &Path, to: &Path, words: bool) -> io::Result<(usize, u64)> {
         size += m.len();
     }
     z.end()?;
-    fs::rename(&part, to)?;
-    Ok((n, size))
+    Ok((n, size, left))
 }
-/// The oldest ones go.
+/// The oldest ones go. Only what this app made itself counts: in a folder of yours there may be other files with such a name.
 fn tidy(folder: &Path, kind: &str) {
-    let mut l: Vec<PathBuf> = fs::read_dir(folder)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(kind)) && p.extension().is_some_and(|e| e == "zip"))
-        .collect();
+    let ours = |p: &PathBuf| {
+        let name = p.file_name().map_or_else(Default::default, |n| n.to_string_lossy());
+        name.strip_prefix(kind).and_then(|n| n.strip_prefix(' ')).and_then(|n| n.strip_suffix(".zip")).is_some_and(is_stamp)
+    };
+    let mut l: Vec<PathBuf> = fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path()).filter(ours).collect();
     l.sort();
     for p in l.iter().take(l.len().saturating_sub(KEPT)) {
         let _ = fs::remove_file(p);
@@ -196,10 +202,7 @@ impl App {
     pub fn choose_backup_copy(&mut self) {
         if !self.s.backup.copy_to.is_empty() {
             let mut o = crate::boxes::Options::new("Second copy", crate::gfx::r(self.ui.mouse().0, self.ui.mouse().1, 1.0, 1.0));
-            o.add("folder", "Choose another folder", |a| {
-                a.s.backup.copy_to.clear();
-                a.choose_backup_copy();
-            });
+            o.add("folder", "Choose another folder", |a| a.pick_backup_copy());
             o.add("x", "Stop copying", |a| {
                 a.s.backup.copy_to.clear();
                 a.s.dirty = true;
@@ -207,6 +210,9 @@ impl App {
             });
             return self.open(o);
         }
+        self.pick_backup_copy();
+    }
+    fn pick_backup_copy(&mut self) {
         let chosen = self.os.choose("Choose a folder on your NAS or another drive", true, &[], false, None);
         if let Some(f) = chosen.into_iter().next() {
             self.s.backup.copy_to = f;
@@ -221,6 +227,11 @@ impl App {
     }
     /// How many there are, and how much room they take.
     pub fn backups_said(&self) -> String {
+        // (It's on a page that's drawn many times a second, and this reads a folder.)
+        thread_local!(static SAID: crate::base::Worked<(i64, i64), String> = const { crate::base::Worked::new() });
+        SAID.with(|s| s.get((self.t as i64 / 2, self.s.backup.last), || self.count_backups()).to_string())
+    }
+    fn count_backups(&self) -> String {
         let l: Vec<u64> = fs::read_dir(self.backups())
             .into_iter()
             .flatten()
@@ -259,8 +270,7 @@ impl App {
             return self.toasts.problem(format!("Couldn't make a backup: {}.", crate::change::why(&e)));
         }
         let kind = if words { "Notes" } else { "Everything" };
-        let (y, m, d) = civil(self.now);
-        let to = folder.join(format!("{kind} {y}-{m:02}-{d:02} {}.zip", clock(self.now).replace(':', ".")));
+        let to = folder.join(format!("{kind} {}.zip", stamp(self.now)));
         let (from, file) = (self.v.root.clone(), to.clone());
         let (say, door) = mpsc::channel();
         let wake = self.wake.clone();
@@ -271,7 +281,7 @@ impl App {
         }
         // A test looks for work only where it's told.
         let folders = if self.os.real { crate::work::folders(&self.v.root) } else { vec![self.v.root.clone()] };
-        let day = format!("{y}-{m:02}-{d:02}");
+        let day = iso(self.now);
         std::thread::spawn(move || {
             let done = write(&from, &file, words);
             tidy(&folder, kind);
@@ -300,7 +310,7 @@ impl App {
                         a.s.dirty = true;
                     }
                 }
-                Ok((Ok((n, size)), None)) => {
+                Ok((Ok((n, size, left)), None)) => {
                     a.s.backup.last = a.now;
                     a.s.dirty = true;
                     if !words {
@@ -311,6 +321,10 @@ impl App {
                             format!("Backup made: {}, {}. Press here to see it.", amount(n, "file"), size_said(size)),
                             act(move |a| a.os.reveal(&p)),
                         );
+                        if left > 0 {
+                            let are = if left == 1 { "is" } else { "are" };
+                            a.toasts.problem(format!("{} {are} too large or in use, so {are}n't in it.", amount(left, "file")));
+                        }
                     } else {
                         a.log.push(format!("backup of {n} notes"));
                     }

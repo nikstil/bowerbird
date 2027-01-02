@@ -454,7 +454,7 @@ impl App {
     }
     /// Notes, games and tiles you used last, the latest first.
     pub fn recents(&self) -> Vec<(String, i64)> {
-        let mut l: Vec<(String, i64)> = self.facts.recent.iter().map(|p| (p.clone(), self.v.notes[p].time)).collect();
+        let mut l: Vec<(String, i64)> = self.facts.recent.iter().filter_map(|p| Some((p.clone(), self.v.note(p)?.time))).collect();
         for t in self.things.all() {
             if t.played > 0 && !self.s.hidden.contains(&t.id) {
                 l.push((t.id.clone(), t.played));
@@ -1220,7 +1220,7 @@ impl App {
         }
         self.renew_cats();
         let items = self.items_for(&self.home.tab.clone(), keep.as_deref());
-        self.home.at = keep.and_then(|k| items.iter().position(|i| i.id == k)).unwrap_or(self.home.at.min(items.len() - 1));
+        self.home.at = keep.and_then(|k| items.iter().position(|i| i.id == k)).unwrap_or(self.home.at.min(items.len().saturating_sub(1)));
         self.home.items = Rc::new(items);
         self.sync_cross();
         self.renew_info();
@@ -1237,7 +1237,7 @@ impl App {
     pub fn select(&mut self, i: usize, quiet: bool) {
         let i = i.min(self.home.items.len().saturating_sub(1));
         self.home.side = (i as f32 - self.home.at as f32).within(-1.0, 1.0);
-        let new = self.home.items[i].id.clone();
+        let Some(new) = self.home.items.get(i).map(|x| x.id.clone()) else { return };
         let other = self.home.info.id != new;
         if other && !quiet {
             self.sound(Sound::Move);
@@ -2139,6 +2139,9 @@ impl App {
         let moving = held || self.home.moving.as_ref().is_some_and(|m| m.0 == item.id);
         let down = self.ui.pressed(key);
         let press = self.ui.ease(key ^ 13, if down { 0.96 } else { 1.0 }, 0.12);
+        // Where it can be clicked stays the same while it leans or is pressed. Otherwise a mouse on its very edge would be on it, then not,
+        // then on it again, without an end.
+        let place = self.g.on_screen(a);
         self.g.save();
         let mut z = press;
         if moving {
@@ -2204,6 +2207,7 @@ impl App {
         let it = item.clone();
         {
             let s = self.ui.put(&self.g, key, a, act(move |a| a.press_tile(i)));
+            s.r = place;
             s.first = on;
             if item.can_pin() || item.what == What::Welcome {
                 s.alt = act(move |a| {

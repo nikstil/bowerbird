@@ -1,7 +1,7 @@
 //! Two more tabs of the world workshop: cause chains, where an event says what it happened because of, and canon, where you
 //! mark what's settled and what's still a draft. Both are written into the notes as properties.
-use crate::{app::*, boxes::Options, gfx::*, pages::Body, pages::Choice, sounds::Sound, ui::*, vault::*, worldly};
-use std::collections::BTreeSet;
+use crate::{app::*, base::Worked, boxes::Options, gfx::*, pages::Body, pages::Choice, sounds::Sound, ui::*, vault::*, worldly};
+use std::{collections::BTreeSet, rc::Rc};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Happening {
@@ -86,20 +86,27 @@ pub fn state_of(value: Option<&str>) -> State {
     }
 }
 /// The world's own notes, without its index and lists.
-pub fn entries(v: &Vault) -> Vec<(String, State)> {
-    let mut all: Vec<(String, State)> = v
-        .notes_in("World")
-        .into_iter()
-        .filter(|p| !p.ends_with("/World.md") && *p != "World.md" && !p.starts_with("World/Lore/") && !p.ends_with("Story so far.md"))
-        .filter_map(|p| v.note(&p).map(|n| (p.clone(), state_of(n.prop("canon")))))
-        .collect();
-    all.sort_by_key(|x| stem(&x.0).to_lowercase());
-    all
+pub fn entries(v: &Vault) -> Rc<Vec<(String, State)>> {
+    thread_local!(static KEPT: Worked<u64, Vec<(String, State)>> = const { Worked::new() });
+    KEPT.with(|k| {
+        k.get(v.rev, || {
+            let mut all: Vec<(String, State)> = v
+                .notes_in("World")
+                .into_iter()
+                .filter(|p| {
+                    !p.ends_with("/World.md") && *p != "World.md" && !p.starts_with("World/Lore/") && !p.ends_with("Story so far.md")
+                })
+                .filter_map(|p| v.note(&p).map(|n| (p.clone(), state_of(n.prop("canon")))))
+                .collect();
+            all.sort_by_cached_key(|x| stem(&x.0).to_lowercase());
+            all
+        })
+    })
 }
 
-pub const PICK: u32 = 5000;
-pub const MARK: u32 = 8000;
-pub const FILTER: u32 = 20_000;
+pub const PICK: u32 = 1_000_000;
+pub const MARK: u32 = 2_000_000;
+pub const FILTER: u32 = 3_000_000;
 
 fn write_causes(a: &mut App, path: &str, causes: &[String]) {
     let value = causes.iter().map(|c| format!("[[{c}]]")).collect::<Vec<_>>().join("; ");
@@ -151,7 +158,7 @@ pub fn choose(a: &mut App, n: usize) {
 
 /// Turns a note's mark: unmarked, settled, draft.
 pub fn mark(a: &mut App, n: usize, filter: usize) {
-    let list: Vec<(String, State)> = shown(&a.v, filter);
+    let list = shown(&a.v, filter);
     let Some((path, state)) = list.get(n).cloned() else { return };
     let value = match state {
         State::Unmarked => Some("yes"),
@@ -164,13 +171,17 @@ pub fn mark(a: &mut App, n: usize, filter: usize) {
         a.toasts.problem("The note couldn't be changed.");
     }
 }
-fn shown(v: &Vault, filter: usize) -> Vec<(String, State)> {
-    let mut l = entries(v);
-    if filter > 0 {
-        let want = [State::Settled, State::Draft, State::Unmarked][filter.min(3) - 1];
-        l.retain(|x| x.1 == want);
+fn shown(v: &Vault, filter: usize) -> Rc<Vec<(String, State)>> {
+    if filter == 0 {
+        return entries(v);
     }
-    l
+    thread_local!(static KEPT: Worked<(u64, usize), Vec<(String, State)>> = const { Worked::new() });
+    KEPT.with(|k| {
+        k.get((v.rev, filter), || {
+            let want = [State::Settled, State::Draft, State::Unmarked][filter.min(3) - 1];
+            entries(v).iter().filter(|x| x.1 == want).cloned().collect()
+        })
+    })
 }
 
 /// An event with its lines: what led to it, what it led to, and years that don't fit.
@@ -179,18 +190,11 @@ struct Told {
     lines: [String; 3],
 }
 /// Worked out once for each change to the notes: following every chain takes a while in a big world.
-fn told(v: &Vault) -> std::rc::Rc<Vec<Told>> {
-    type Kept = Option<(std::path::PathBuf, u64, std::rc::Rc<Vec<Told>>)>;
-    thread_local!(static KEPT: std::cell::RefCell<Kept> = const { std::cell::RefCell::new(None) });
-    KEPT.with_borrow_mut(|k| {
-        if let Some((root, rev, t)) = k
-            && *rev == v.rev
-            && *root == v.root
-        {
-            return t.clone();
-        }
-        let all = events(v);
-        let t: std::rc::Rc<Vec<Told>> = std::rc::Rc::new(
+fn told(v: &Vault) -> Rc<Vec<Told>> {
+    thread_local!(static KEPT: Worked<u64, Vec<Told>> = const { Worked::new() });
+    KEPT.with(|k| {
+        k.get(v.rev, || {
+            let all = events(v);
             all.iter()
                 .map(|e| {
                     let because = if e.because.is_empty() { String::new() } else { format!("Because of: {}", e.because.join(", ")) };
@@ -201,22 +205,20 @@ fn told(v: &Vault) -> std::rc::Rc<Vec<Told>> {
                         if wrong.is_empty() { String::new() } else { format!("Check the years: {} comes after it.", wrong.join(", ")) };
                     Told { event: e.clone(), lines: [because, led, wrong] }
                 })
-                .collect(),
-        );
-        *k = Some((v.root.clone(), v.rev, t.clone()));
-        t
+                .collect()
+        })
     })
 }
 /// How tall each event's card is at this width. Laying out hundreds of lines every frame is too much, so it's done once.
-fn heights(a: &mut App, all: &[Told], inner: f32, small: Type) -> std::rc::Rc<Vec<f32>> {
-    type Kept = Option<(u64, u32, u32, usize, std::rc::Rc<Vec<f32>>)>;
+fn heights(a: &mut App, all: &[Told], inner: f32, small: Type) -> Rc<Vec<f32>> {
+    type Kept = Option<(u64, u32, u32, usize, Rc<Vec<f32>>)>;
     thread_local!(static KEPT: std::cell::RefCell<Kept> = const { std::cell::RefCell::new(None) });
     let key = (a.v.rev, inner.to_bits(), a.u.to_bits(), all.len());
     if let Some(h) = KEPT.with_borrow(|k| k.as_ref().filter(|k| (k.0, k.1, k.2, k.3) == key).map(|k| k.4.clone())) {
         return h;
     }
     let (u, base) = (a.u, a.m(46.0, 62.0));
-    let h: std::rc::Rc<Vec<f32>> = std::rc::Rc::new(
+    let h: Rc<Vec<f32>> = Rc::new(
         all.iter()
             .map(|t| base + t.lines.iter().filter(|l| !l.is_empty()).map(|l| a.g.words(l, small, inner).h + 2.0 * u).sum::<f32>())
             .collect(),
@@ -246,9 +248,13 @@ pub fn draw_causes(a: &mut App, body: &mut Body, top: f32, bottom: f32) {
         let high = tall.get(i).copied().unwrap_or_else(|| a.m(46.0, 62.0));
         let b = r(edge, y, wide, high);
         let key = id(("cause", i));
+        body.at(key, y - start, y - start + high);
+        if i > 0 && !body.near(a, key, y - start, y - start + high) {
+            y += high + 8.0 * u;
+            continue;
+        }
         a.ui.row = 5 + i as u32;
         a.ui.put(&a.g, key, b, Act::Tell(PICK + i as u32));
-        body.at(key, y - start, y - start + high);
         if b.bottom() > top - 40.0 * u && b.y < bottom {
             a.g.block(b, 14.0 * u, white(if a.ui.lit(key) { 0.14 } else { 0.07 }));
             let year = e.year.map_or("?".into(), |y| y.to_string());
@@ -258,7 +264,7 @@ pub fn draw_causes(a: &mut App, body: &mut Body, top: f32, bottom: f32) {
                 a.g.block(r(b.x + col - 8.0 * u, b.y + 8.0 * u, 3.0 * u, high - 16.0 * u), 1.5 * u, accent(0.7));
             }
             a.g.text(&e.name, b.x + col + 12.0 * u, b.y + a.m(12.0, 16.0), name, inner, white(1.0));
-            let lines: Vec<(std::rc::Rc<Words>, Colour)> = t
+            let lines: Vec<(Rc<Words>, Colour)> = t
                 .lines
                 .iter()
                 .zip([white(0.9), accent(1.0), rgba(255, 176, 92, 1.0)])
@@ -306,9 +312,12 @@ pub fn draw_canon(a: &mut App, body: &mut Body, filter: usize, top: f32, bottom:
     for (i, (path, state)) in list.iter().enumerate() {
         let b = r(edge + (i % cols) as f32 * (cw + gap), top - at + (i / cols) as f32 * (high + gap), cw, high);
         let key = id(("canon", i));
+        body.at(key, b.y - top + at, b.bottom() - top + at);
+        if i > 0 && !body.near(a, key, b.y - top + at, b.bottom() - top + at) {
+            continue;
+        }
         a.ui.row = 5 + (i / cols) as u32;
         a.ui.put(&a.g, key, b, Act::Tell(MARK + i as u32));
-        body.at(key, b.y - top + at, b.bottom() - top + at);
         if b.bottom() < top - 40.0 * u || b.y > bottom {
             continue;
         }

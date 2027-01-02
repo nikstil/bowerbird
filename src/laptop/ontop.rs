@@ -86,9 +86,9 @@ impl View for TopPage {
             let cy = top + i as f32 * (each + gap);
             let row = r(edge, cy, wide, each);
             let key = id(("ontop", o.window));
-            a.ui.row = 5 + i as u32;
+            a.ui.row = 20 + i as u32;
             a.ui.put(&a.g, key, row, Act::Tell(PICK + i as u32));
-            self.body.at(key, cy - top, each + gap);
+            self.body.at(key, cy - top, cy - top + each + gap);
             if cy > h || row.bottom() < y - each {
                 continue;
             }

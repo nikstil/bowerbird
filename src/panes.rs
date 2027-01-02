@@ -92,6 +92,7 @@ pub struct Pane {
     down_at: (f32, f32),
     no_mouse: bool,
     text_under: bool,
+    text_at: Vec<R>,
     thumb: Option<R>,
     /// What floats in it, for a floating window.
     pub float: Option<crate::float::Float>,
@@ -315,6 +316,7 @@ impl App {
             down_at: (0.0, 0.0),
             no_mouse: true,
             text_under: false,
+            text_at: vec![],
             thumb: None,
             float: None,
             raise: false,
@@ -365,6 +367,7 @@ impl App {
         swap(&mut self.down_at, &mut p.down_at);
         swap(&mut self.no_mouse, &mut p.no_mouse);
         swap(&mut self.text_under, &mut p.text_under);
+        swap(&mut self.text_at, &mut p.text_at);
         swap(&mut self.thumb, &mut p.thumb);
     }
     /// Does something as if this small window were the whole app.
@@ -488,6 +491,7 @@ impl App {
             a.ui.top = a.views.len() as u32;
             a.ui.begin(t);
             a.text_under = false;
+            a.text_at.clear();
             a.g.begin_clear(&Scene {
                 b: behind,
                 fade: 1.0,
@@ -586,10 +590,10 @@ impl App {
             let mut m = Some(m);
             self.in_pane(Which::Say, |a| a.with_view::<Says, _>(|s, _| s.list.extend(m.take())));
             self.panes_stale();
-            if m.is_none() {
-                return;
+            if m.is_some() {
+                self.toasts.with(icon, format!("{title} {about}"), Act::None);
             }
-            return self.log.push("a message got lost".into());
+            return;
         }
         let s = self.os.screen();
         let d = s.dpi;
@@ -615,9 +619,6 @@ impl View for Says {
     }
     fn sort(&self) -> Sort {
         Sort::Box
-    }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
     }
     fn draw(&mut self, a: &mut App) {
         let (t, d) = (a.t, a.dpi);

@@ -472,7 +472,7 @@ fn gltf(bytes: &[u8], near: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<Model, S
     Ok(m)
 }
 
-fn unbase64(s: &str) -> Option<Vec<u8>> {
+pub fn unbase64(s: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(s.len() / 4 * 3);
     let (mut bits, mut n) = (0u32, 0);
     for c in s.bytes() {
@@ -558,100 +558,107 @@ pub fn render(m: &Model, eye: Eye, look: Look, w: u32, h: u32, fine: bool) -> Px
     let half = unit(add(key, [0.0, 0.0, 1.0]));
     let mut buf = vec![0u8; bw * bh * 4];
     let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(12);
-    let band = bh.div_ceil(cores).max(1);
+    // More parts than cores: where there's much to see, one part takes far longer than another.
+    let band = bh.div_ceil(cores * 2).max(1);
+    let parts = std::sync::Mutex::new(buf.chunks_mut(band * bw * 4).enumerate().collect::<Vec<_>>());
     std::thread::scope(|s| {
-        for (at, rows) in buf.chunks_mut(band * bw * 4).enumerate() {
-            let (corners, m) = (&corners, &m);
+        for _ in 0..cores {
+            let (corners, m, parts) = (&corners, &m, &parts);
             s.spawn(move || {
-                let top = at * band;
-                let tall = rows.len() / (bw * 4);
-                let mut depth = vec![0.0f32; bw * tall];
-                for (t, paint) in &m.tris {
-                    let [a, b, c] = t.map(|i| &corners[i as usize]);
-                    if !(a.seen && b.seen && c.seen) {
-                        continue;
-                    }
-                    let low = a.y.min(b.y).min(c.y);
-                    let high = a.y.max(b.y).max(c.y);
-                    if high < top as f32 || low >= (top + tall) as f32 {
-                        continue;
-                    }
-                    let area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
-                    if area.abs() < 1e-9 {
-                        continue;
-                    }
-                    let x0 = a.x.min(b.x).min(c.x).floor().max(0.0) as usize;
-                    let x1 = (a.x.max(b.x).max(c.x).ceil().max(0.0) as usize).min(bw);
-                    let y0 = (low.floor().max(top as f32)) as usize;
-                    let y1 = (high.ceil().max(0.0) as usize).min(top + tall);
-                    let paint = &m.paints[(*paint as usize).min(m.paints.len() - 1)];
-                    let uv = t.map(|i| m.uvs[i as usize]);
-                    for y in y0..y1 {
-                        let py = y as f32 + 0.5;
-                        for x in x0..x1 {
-                            let px = x as f32 + 0.5;
-                            let wa = ((b.x - px) * (c.y - py) - (b.y - py) * (c.x - px)) / area;
-                            let wb = ((c.x - px) * (a.y - py) - (c.y - py) * (a.x - px)) / area;
-                            let wc = 1.0 - wa - wb;
-                            if wa < -1e-4 || wb < -1e-4 || wc < -1e-4 {
-                                continue;
-                            }
-                            let near = wa * a.near + wb * b.near + wc * c.near;
-                            let d = (y - top) * bw + x;
-                            if near <= depth[d] {
-                                continue;
-                            }
-                            depth[d] = near;
-                            let o = d * 4;
-                            // Which part of each corner this is, allowing for distance.
-                            let (pa, pb, pc) = (wa * a.near / near, wb * b.near / near, wc * c.near / near);
-                            let mut n = unit(add(add(times(a.normal, pa), times(b.normal, pb)), times(c.normal, pc)));
-                            if n[2] < -0.15 {
-                                n = times(n, -1.0);
-                            }
-                            let mut colour = match look {
-                                Look::Colours => paint.colour,
-                                _ => [0.5, 0.47, 0.44],
-                            };
-                            if look == Look::Colours
-                                && let Some(pic) = &paint.picture
-                            {
-                                let u = (pa * uv[0][0] + pb * uv[1][0] + pc * uv[2][0]).rem_euclid(1.0);
-                                let v = (pa * uv[0][1] + pb * uv[1][1] + pc * uv[2][1]).rem_euclid(1.0);
-                                let tx = ((u * pic.w as f32) as u32).min(pic.w - 1);
-                                let ty = ((v * pic.h as f32) as u32).min(pic.h - 1);
-                                let s = &pic.px[((ty * pic.w + tx) * 4) as usize..];
-                                // Pictures are BGRA in screen values; back to linear.
-                                let lin = |b: u8| {
-                                    let f = f32::from(b) / 255.0;
-                                    f * f
-                                };
-                                colour = [colour[0] * lin(s[2]), colour[1] * lin(s[1]), colour[2] * lin(s[0])];
-                            }
-                            let (metal, rough) = if look == Look::Colours { (paint.metal, paint.rough) } else { (0.0, 0.8) };
-                            let lambert = dot(n, key).max(0.0) * 0.85 + dot(n, fill).max(0.0) * 0.28;
-                            let sky = 0.16 + 0.14 * (n[1] * 0.5 + 0.5);
-                            let gloss = dot(n, half).max(0.0).powf(4.0 + (1.0 - rough) * 90.0) * (1.0 - rough) * 0.9;
-                            let rim = (1.0 - n[2].max(0.0)).powi(3) * (0.10 + 0.25 * metal);
-                            let mut lit = [0.0f32; 3];
-                            for k in 0..3 {
-                                // Metals show little of their own colour except in what they reflect.
-                                let flat = colour[k] * (sky + lambert) * (1.0 - metal * 0.55);
-                                let shine = (1.0 - metal) + metal * colour[k] * 2.2;
-                                lit[k] = flat + gloss * shine + rim + metal * colour[k] * (n[1] * 0.5 + 0.5) * 0.35;
-                            }
-                            if look == Look::Wires {
-                                // Close to a side: how many pixels away, from how far across the triangle this is.
-                                let side = |w: f32, p: &Corner, q: &Corner| w * area.abs() / ((p.x - q.x).hypot(p.y - q.y)).max(1e-6);
-                                let close = side(wa, b, c).min(side(wb, c, a)).min(side(wc, a, b));
-                                if close < 0.6 * k_of(bw, w) {
-                                    lit = [0.04, 0.05, 0.07];
+                while let Some((at, rows)) = {
+                    let p = parts.lock().unwrap().pop();
+                    p
+                } {
+                    let top = at * band;
+                    let tall = rows.len() / (bw * 4);
+                    let mut depth = vec![0.0f32; bw * tall];
+                    for (t, paint) in &m.tris {
+                        let [a, b, c] = t.map(|i| &corners[i as usize]);
+                        if !(a.seen && b.seen && c.seen) {
+                            continue;
+                        }
+                        let low = a.y.min(b.y).min(c.y);
+                        let high = a.y.max(b.y).max(c.y);
+                        if high < top as f32 || low >= (top + tall) as f32 {
+                            continue;
+                        }
+                        let area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+                        if area.abs() < 1e-9 {
+                            continue;
+                        }
+                        let x0 = a.x.min(b.x).min(c.x).floor().max(0.0) as usize;
+                        let x1 = (a.x.max(b.x).max(c.x).ceil().max(0.0) as usize).min(bw);
+                        let y0 = (low.floor().max(top as f32)) as usize;
+                        let y1 = (high.ceil().max(0.0) as usize).min(top + tall);
+                        let paint = &m.paints[(*paint as usize).min(m.paints.len() - 1)];
+                        let uv = t.map(|i| m.uvs[i as usize]);
+                        for y in y0..y1 {
+                            let py = y as f32 + 0.5;
+                            for x in x0..x1 {
+                                let px = x as f32 + 0.5;
+                                let wa = ((b.x - px) * (c.y - py) - (b.y - py) * (c.x - px)) / area;
+                                let wb = ((c.x - px) * (a.y - py) - (c.y - py) * (a.x - px)) / area;
+                                let wc = 1.0 - wa - wb;
+                                if wa < -1e-4 || wb < -1e-4 || wc < -1e-4 {
+                                    continue;
                                 }
+                                let near = wa * a.near + wb * b.near + wc * c.near;
+                                let d = (y - top) * bw + x;
+                                if near <= depth[d] {
+                                    continue;
+                                }
+                                depth[d] = near;
+                                let o = d * 4;
+                                // Which part of each corner this is, allowing for distance.
+                                let (pa, pb, pc) = (wa * a.near / near, wb * b.near / near, wc * c.near / near);
+                                let mut n = unit(add(add(times(a.normal, pa), times(b.normal, pb)), times(c.normal, pc)));
+                                if n[2] < -0.15 {
+                                    n = times(n, -1.0);
+                                }
+                                let mut colour = match look {
+                                    Look::Colours => paint.colour,
+                                    _ => [0.5, 0.47, 0.44],
+                                };
+                                if look == Look::Colours
+                                    && let Some(pic) = &paint.picture
+                                {
+                                    let u = (pa * uv[0][0] + pb * uv[1][0] + pc * uv[2][0]).rem_euclid(1.0);
+                                    let v = (pa * uv[0][1] + pb * uv[1][1] + pc * uv[2][1]).rem_euclid(1.0);
+                                    let tx = ((u * pic.w as f32) as u32).min(pic.w - 1);
+                                    let ty = ((v * pic.h as f32) as u32).min(pic.h - 1);
+                                    let s = &pic.px[((ty * pic.w + tx) * 4) as usize..];
+                                    // Pictures are BGRA in screen values; back to linear.
+                                    let lin = |b: u8| {
+                                        let f = f32::from(b) / 255.0;
+                                        f * f
+                                    };
+                                    colour = [colour[0] * lin(s[2]), colour[1] * lin(s[1]), colour[2] * lin(s[0])];
+                                }
+                                let (metal, rough) = if look == Look::Colours { (paint.metal, paint.rough) } else { (0.0, 0.8) };
+                                let lambert = dot(n, key).max(0.0) * 0.85 + dot(n, fill).max(0.0) * 0.28;
+                                let sky = 0.16 + 0.14 * (n[1] * 0.5 + 0.5);
+                                let gloss = dot(n, half).max(0.0).powf(4.0 + (1.0 - rough) * 90.0) * (1.0 - rough) * 0.9;
+                                let rim = (1.0 - n[2].max(0.0)).powi(3) * (0.10 + 0.25 * metal);
+                                let mut lit = [0.0f32; 3];
+                                for k in 0..3 {
+                                    // Metals show little of their own colour except in what they reflect.
+                                    let flat = colour[k] * (sky + lambert) * (1.0 - metal * 0.55);
+                                    let shine = (1.0 - metal) + metal * colour[k] * 2.2;
+                                    lit[k] = flat + gloss * shine + rim + metal * colour[k] * (n[1] * 0.5 + 0.5) * 0.35;
+                                }
+                                if look == Look::Wires {
+                                    // Close to a side: how many pixels away, from how far across the triangle this is.
+                                    let side = |w: f32, p: &Corner, q: &Corner| w * area.abs() / ((p.x - q.x).hypot(p.y - q.y)).max(1e-6);
+                                    let close = side(wa, b, c).min(side(wb, c, a)).min(side(wc, a, b));
+                                    if close < 0.6 * k_of(bw, w) {
+                                        lit = [0.04, 0.05, 0.07];
+                                    }
+                                }
+                                rows[o] = to_screen_light(lit[2]);
+                                rows[o + 1] = to_screen_light(lit[1]);
+                                rows[o + 2] = to_screen_light(lit[0]);
+                                rows[o + 3] = 255;
                             }
-                            rows[o] = to_screen_light(lit[2]);
-                            rows[o + 1] = to_screen_light(lit[1]);
-                            rows[o + 2] = to_screen_light(lit[0]);
-                            rows[o + 3] = 255;
                         }
                     }
                 }
@@ -662,27 +669,29 @@ pub fn render(m: &Model, eye: Eye, look: Look, w: u32, h: u32, fine: bool) -> Px
         return Px { px: buf, w, h };
     }
     let mut out = vec![0u8; (w * h * 4) as usize];
-    for y in 0..h as usize {
-        for x in 0..w as usize {
-            let mut sum = [0u32; 4];
-            for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                let o = ((y * 2 + dy) * bw + x * 2 + dx) * 4;
-                for (c, s) in sum.iter_mut().enumerate() {
-                    *s += u32::from(buf[o + c]);
+    let rows = (h as usize).div_ceil(cores).max(1);
+    std::thread::scope(|s| {
+        for (part, from) in out.chunks_mut(rows * w as usize * 4).zip(buf.chunks(rows * 2 * bw * 4)) {
+            s.spawn(move || {
+                for (to, two) in part.chunks_exact_mut(w as usize * 4).zip(from.chunks_exact(bw * 8)) {
+                    let (over, under) = two.split_at(bw * 4);
+                    for ((t, a), b) in to.chunks_exact_mut(4).zip(over.chunks_exact(8)).zip(under.chunks_exact(8)) {
+                        for c in 0..4 {
+                            t[c] = ((a[c] as u16 + a[c + 4] as u16 + b[c] as u16 + b[c + 4] as u16) / 4) as u8;
+                        }
+                    }
                 }
-            }
-            let o = (y * w as usize + x) * 4;
-            for c in 0..4 {
-                out[o + c] = (sum[c] / 4) as u8;
-            }
+            });
         }
-    }
+    });
     Px { px: out, w, h }
 }
 fn k_of(buffer: usize, shown: u32) -> f32 {
     buffer as f32 / shown.max(1) as f32
 }
 
+/// What a picture shows: from where, in which look, how large, and whether it's the fine one.
+type Seen = (Eye, u8, u32, u32, bool);
 #[derive(Default)]
 pub struct ModelPage {
     file: Option<String>,
@@ -693,7 +702,11 @@ pub struct ModelPage {
     spin: bool,
     spun: f64,
     /// The picture last drawn and what it was drawn for.
-    pic: Option<(Rc<Pic>, Eye, u8, u32, u32, bool)>,
+    pic: Option<(Rc<Pic>, Seen)>,
+    /// The next one, which is painted on the side so the page never stands still.
+    next: Option<(Seen, mpsc::Receiver<Px>)>,
+    /// From where you looked in the last picture, and since when.
+    was: (Eye, f64),
     held: Option<(f32, f32)>,
     canvas: (f32, f32, f32, f32),
 }
@@ -751,9 +764,6 @@ impl View for ModelPage {
     fn name(&self) -> &'static str {
         "model"
     }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
-    }
     fn state(&self) -> String {
         match &self.model {
             Some(m) => format!("{} triangles, round {:.2}, up {:.2}, look {}", m.tris.len(), self.eye.round, self.eye.up, self.look),
@@ -780,7 +790,7 @@ impl View for ModelPage {
                 Ok(Ok(m)) => {
                     self.model = Some(std::sync::Arc::new(m));
                     self.door = None;
-                    self.pic = None;
+                    (self.pic, self.next) = (None, None);
                     self.eye = Eye::default();
                 }
                 Ok(Err(e)) => {
@@ -832,16 +842,36 @@ impl View for ModelPage {
         }
         self.spun = a.t;
         // Drawn again only when something about the view changed: coarse while it moves, fine once it rests.
-        let moving = self.held.is_some() || self.spin;
+        if self.was.0 != self.eye {
+            self.was = (self.eye, a.t);
+        }
+        let moving = self.held.is_some() || self.spin || (self.pic.is_some() && a.t - self.was.1 < 0.2);
+        if moving && !self.spin {
+            a.ui.wake_at(self.was.1 + 0.21);
+        }
         let scale = a.px().recip().within(1.0, 2.0);
         let (pw, ph) = ((canvas.w * scale) as u32, (canvas.h * scale) as u32);
         let (dw, dh) = if moving { (pw / 2, ph / 2) } else { (pw, ph) };
         let want = (self.eye, self.look, dw.max(16), dh.max(16), !moving);
-        let stale = self.pic.as_ref().is_none_or(|p| (p.1, p.2, p.3, p.4, p.5) != want);
-        if stale {
+        if let Some((of, door)) = &self.next
+            && let Ok(px) = door.try_recv()
+        {
+            self.pic = crate::pics::bare(&a.g, &px).map(|p| (p, *of));
+            self.next = None;
+        }
+        if self.next.is_none() && self.pic.as_ref().is_none_or(|p| p.1 != want) {
             let look = [Look::Colours, Look::Clay, Look::Wires][self.look.min(2) as usize];
-            let px = render(&model, self.eye, look, want.2, want.3, want.4);
-            self.pic = crate::pics::at_once(&a.g, &px).map(|p| (p, want.0, want.1, want.2, want.3, want.4));
+            let work = move || render(&model, want.0, look, want.2, want.3, want.4);
+            if a.testing {
+                self.pic = crate::pics::bare(&a.g, &work()).map(|p| (p, want));
+            } else {
+                let ((tell, door), wake) = (mpsc::channel(), a.wake.clone());
+                std::thread::spawn(move || {
+                    let _ = tell.send(work());
+                    wake();
+                });
+                self.next = Some((want, door));
+            }
         }
         a.g.block(canvas, 18.0 * u, white(0.05));
         if let Some(p) = &self.pic {

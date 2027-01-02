@@ -89,6 +89,7 @@ fn script(heights: &Path, colour: &Path, out: &Path) -> String {
         r#"import bpy
 bpy.ops.wm.read_factory_settings(use_empty=True)
 hi = bpy.data.images.load('{h}')
+hi.colorspace_settings.name = 'Non-Color'
 hw, hh = hi.size
 hp = list(hi.pixels)
 nx = min(hw, 512)
@@ -99,7 +100,8 @@ for j in range(ny):
     for i in range(nx):
         u = i / (nx - 1)
         x = min(hw - 1, int(u * hw)); y = min(hh - 1, int(v * hh))
-        z = hp[(y * hw + x) * 4]
+        at = (y * hw + x) * 4
+        z = (hp[at] * 65280.0 + hp[at + 1] * 255.0) / 65535.0
         verts.append(((u - 0.5) * 20.0, (v - 0.5) * 20.0 * hh / hw, z * 1.2))
         uvs.append((u, v))
 for j in range(ny - 1):
@@ -149,8 +151,8 @@ fn make_blend(exe: &Path, work: &Path, land: &Ground, out: &Path) -> Result<(), 
             .fours
             .iter()
             .flat_map(|f| {
-                let v = ((f & 0xffff) >> 8) as u8;
-                [v, v, v, 255]
+                // Two bytes for each height, the high one in red and the low one in green: with one, smooth hills would be terraces.
+                [0, *f as u8, (f >> 8) as u8, 255]
             })
             .collect(),
         w: land.w as u32,
@@ -467,10 +469,11 @@ impl FlyPage {
         let dir = a.v.full("Files/Map");
         let out = blender::free_name(&dir, "Map landscape", "blend");
         let work = a.data.join("mapblend");
-        let land = Ground::new(land.name, land.w, land.h, land.skin.clone(), land.fours.clone(), land.walled);
+        let (name, w, h, skin, fours, walled) = (land.name, land.w, land.h, land.skin.clone(), land.fours.clone(), land.walled);
         let (send, got) = mpsc::channel();
         let wake = a.wake.clone();
         let job = move || {
+            let land = Ground::new(name, w, h, skin, fours, walled);
             let r = make_blend(&exe, &work, &land, &out).map(|_| out.clone());
             let _ = send.send(r);
             wake();
@@ -599,9 +602,6 @@ fn under_button(a: &App, n: usize) -> R {
 impl View for FlyPage {
     fn name(&self) -> &'static str {
         "flyover"
-    }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
     }
     fn state(&self) -> String {
         if self.land.is_none() {
@@ -830,7 +830,7 @@ impl View for FlyPage {
         let goes = moves || turns;
         if a.os.window.is_invalid() {
             // (Tests draw without a graphics chip, where every point takes long.)
-            self.sharp = 0.25;
+            self.sharp = if a.ui.fine { 1.0 } else { 0.25 };
         } else if goes {
             self.sharp = (self.sharp
                 + if dt > 1.0 / 52.0 {
@@ -901,7 +901,7 @@ impl View for FlyPage {
             a.g.restore();
         }
         self.draw_mini(a, &land);
-        let low = (self.head * 1.0).max(0.0);
+        let low = self.head.max(0.0);
         if low > 0.02 {
             a.g.save();
             a.g.fade(low);
@@ -1058,7 +1058,7 @@ impl FlyPage {
         let b = r(edge, h - mh - 36.0 * u, mw, mh);
         self.mini = b;
         a.g.block(b.grow(4.0 * u), 12.0 * u, night(0.55));
-        let src = Src::File(a.v.full(&a.v.map_picture().unwrap_or_default()).to_string_lossy().to_string().into(), 0);
+        let src = a.file_src(&a.v.map_picture().unwrap_or_default());
         if let Some(p) = a.pics.get(&src, Size::Card) {
             a.g.image(&p, b, 9.0 * u, 0.95, (0.5, 0.5));
         }

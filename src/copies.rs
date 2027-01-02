@@ -17,6 +17,8 @@ pub struct Copies {
     next: f64,
     /// How each file looked the last time: when it was changed, and how large it was.
     seen: HashMap<PathBuf, (SystemTime, u64)>,
+    /// The ones that were looked after since they were changed.
+    done: HashMap<PathBuf, (SystemTime, u64)>,
 }
 
 fn folder_of(file: &Path) -> PathBuf {
@@ -33,7 +35,7 @@ fn ours(file: &Path, name: &str) -> bool {
     let stem = file.file_stem().map_or_else(String::new, |s| s.to_string_lossy().into_owned());
     let e = file.extension().map_or_else(String::new, |e| format!(".{}", e.to_string_lossy()));
     let Some(stamp) = name.strip_prefix(&format!("{stem} ")).and_then(|n| n.strip_suffix(&e)) else { return false };
-    stamp.len() == 16 && stamp.chars().zip("0000-00-00 00.00".chars()).all(|(a, b)| if b == '0' { a.is_ascii_digit() } else { a == b })
+    is_stamp(stamp)
 }
 /// Copies the file, if the newest copy isn't the same as it already, and keeps only the latest ones.
 pub fn keep_one(file: &Path, stamp: &str) -> std::io::Result<bool> {
@@ -52,8 +54,11 @@ pub fn keep_one(file: &Path, stamp: &str) -> std::io::Result<bool> {
     }
     let name = name_of(file, stamp);
     let part = dir.join(format!("{name}.part"));
-    fs::copy(file, &part)?;
-    fs::rename(&part, dir.join(&name))?;
+    if let Err(e) = fs::copy(file, &part).and_then(|_| fs::rename(&part, dir.join(&name))) {
+        // (Such as when the disk is full: half a copy helps nobody.)
+        let _ = fs::remove_file(&part);
+        return Err(e);
+    }
     if !have.contains(&name) {
         have.push(name);
     }
@@ -66,9 +71,7 @@ pub fn keep_one(file: &Path, stamp: &str) -> std::io::Result<bool> {
 
 impl App {
     fn stamp(&self) -> String {
-        let day = civil(self.now);
-        let s = self.now.rem_euclid(DAY);
-        format!("{}-{:02}-{:02} {:02}.{:02}", day.0, day.1, day.2, s / 3600, s / 60 % 60)
+        stamp(self.now)
     }
     /// Looks at the watched files now and then, and copies those that were saved since.
     pub fn tend_copies(&mut self) {
@@ -86,7 +89,7 @@ impl App {
             let now = (m.modified().unwrap_or(SystemTime::UNIX_EPOCH), m.len());
             let before = self.copies.seen.insert(file.clone(), now);
             // It has to have stayed the same since the last look: a file that's still being saved waits.
-            if before != Some(now) {
+            if before != Some(now) || self.copies.done.insert(file.clone(), now) == Some(now) {
                 continue;
             }
             let stamp = self.stamp();

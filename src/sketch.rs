@@ -3,7 +3,6 @@ use crate::base::{DAY, Within, civil};
 use crate::{app::*, gfx::*, pics::*, sounds::Sound, ui::*, vault::stem};
 use serde::{Deserialize, Serialize};
 use std::{
-    fs,
     rc::Rc,
     sync::atomic::{AtomicU32, Ordering},
 };
@@ -27,8 +26,16 @@ pub struct Mark {
 }
 
 fn paint(marks: &[Mark]) -> Option<Pixmap> {
+    let mut sheet = blank()?;
+    paint_on(&mut sheet, marks);
+    Some(sheet)
+}
+fn blank() -> Option<Pixmap> {
     let mut sheet = Pixmap::new(SHEET.0 as u32, SHEET.1 as u32)?;
     sheet.fill(tiny_skia::Color::from_rgba8(PAPER.0, PAPER.1, PAPER.2, 255));
+    Some(sheet)
+}
+fn paint_on(sheet: &mut Pixmap, marks: &[Mark]) {
     for m in marks {
         let (_, c) = INKS[m.ink.min(INKS.len() - 1)];
         let mut ink = Paint { anti_alias: true, ..Default::default() };
@@ -58,18 +65,17 @@ fn paint(marks: &[Mark]) -> Option<Pixmap> {
             }
         }
     }
-    Some(sheet)
 }
-fn px(sheet: Pixmap, cut: (u32, u32, u32, u32)) -> Px {
+fn px(sheet: &Pixmap, cut: (u32, u32, u32, u32)) -> Px {
     let (x, y, w, h) = cut;
-    let data = sheet.data();
-    let mut out = Vec::with_capacity((w * h * 4) as usize);
-    for row in y..y + h {
-        let from = ((row * sheet.width() + x) * 4) as usize;
-        for p in data[from..from + (w * 4) as usize].chunks_exact(4) {
-            out.extend([p[2], p[1], p[0], 255]);
+    let (data, wide) = (sheet.data(), (w * 4) as usize);
+    let mut out = vec![0u8; wide * h as usize];
+    crate::base::by_rows(&mut out, wide, |row, to| {
+        let from = ((y as usize + row) * sheet.width() as usize + x as usize) * 4;
+        for (p, q) in data[from..from + wide].chunks_exact(4).zip(to.chunks_exact_mut(4)) {
+            (q[0], q[1], q[2], q[3]) = (p[2], p[1], p[0], 255);
         }
-    }
+    });
     Px { px: out, w, h }
 }
 /// The part of the sheet with something drawn on it, with a little room around it.
@@ -97,6 +103,10 @@ pub struct SketchPage {
     drawing: Option<Vec<(f32, f32, f32)>>,
     shown: Option<Rc<Pic>>,
     stale: bool,
+    /// The sheet with the first so many strokes on it, and how it was some strokes ago, for undoing. All of them anew for each stroke
+    /// would take longer and longer.
+    paper: Option<(Pixmap, usize)>,
+    before: Vec<(Pixmap, usize)>,
     sheet: R,
     ink: usize,
     size: usize,
@@ -105,10 +115,29 @@ pub struct SketchPage {
 impl SketchPage {
     /// Kept while you work, so nothing is lost if you leave.
     fn keep(&self, a: &mut App) {
-        let file = a.data.join("sketch.json");
-        if let Err(e) = crate::base::keep_in(&file, &self.marks) {
-            a.toasts.problem(format!("The drawing couldn't be kept: {e}"));
+        let _ = crate::later::keep(&a.data.join("sketch.json"), self.marks.clone());
+    }
+    /// Paints what's new since the last time.
+    fn paint_new(&mut self, a: &App) {
+        let n = self.marks.len();
+        if self.paper.as_ref().is_none_or(|p| p.1 > n) {
+            self.before.retain(|p| p.1 <= n);
+            self.paper = self.before.last().cloned().or_else(|| Some((blank()?, 0)));
         }
+        let Some((sheet, done)) = &mut self.paper else { return };
+        while *done < n {
+            // Every twelve strokes one is put aside. Three of them are enough: whoever undoes more waits a moment.
+            let to = (*done / 12 * 12 + 12).min(n);
+            paint_on(sheet, &self.marks[*done..to]);
+            *done = to;
+            if to % 12 == 0 && self.before.last().is_none_or(|b| b.1 < to) {
+                if self.before.len() == 3 {
+                    self.before.remove(0);
+                }
+                self.before.push((sheet.clone(), to));
+            }
+        }
+        self.shown = bare(&a.g, &px(sheet, (0, 0, SHEET.0 as u32, SHEET.1 as u32)));
     }
     fn undo(&mut self, a: &mut App) {
         if self.marks.pop().is_none() {
@@ -118,38 +147,52 @@ impl SketchPage {
         self.keep(a);
         a.sound(Sound::Untick);
     }
-    /// Saves the drawing as a picture. Gives the note it belongs in, and the line to put there.
-    fn finish(&mut self, a: &mut App) -> Option<(String, String)> {
+    /// The drawing is done: its strokes, which part of the sheet they're on, and the note it belongs in.
+    fn finish(&mut self, a: &mut App) -> Option<Finished> {
         let Some(cut) = drawn(&self.marks) else {
             a.sound(Sound::End);
             a.toasts.with("pencil", "Draw something first.", Act::None);
             return None;
         };
-        let Some(png) = paint(&self.marks).and_then(|s| png(&px(s, cut))) else {
-            a.toasts.problem("The drawing couldn't be saved.");
-            return None;
+        self.keep(a);
+        Some((self.marks.clone(), cut, self.note.clone().unwrap_or_else(|| "Inbox.md".into())))
+    }
+}
+type Finished = (Vec<Mark>, (u32, u32, u32, u32), String);
+
+impl App {
+    /// Closes the page, makes a picture of the drawing on the side, and puts it in its note. Until it's there the strokes stay where the
+    /// sketch pad keeps them.
+    fn finish_sketch(&mut self) {
+        let mut done = None;
+        self.with_view::<SketchPage, _>(|s, a| done = s.finish(a));
+        let Some((marks, cut, to)) = done else { return };
+        self.close(false);
+        self.in_background(move || {
+            let png = paint(&marks).and_then(|s| png(&px(&s, cut)));
+            Box::new(move |a: &mut App| a.put_sketch(png, to))
+        });
+    }
+    fn put_sketch(&mut self, png: Option<Vec<u8>>, to: String) {
+        let Some(png) = png else {
+            return self.toasts.problem("The drawing couldn't be saved. It's still in the sketch pad.");
         };
+        let a = self;
         let day = civil(a.now);
         let s = a.now.rem_euclid(DAY);
         let name = format!("Sketch {}-{:02}-{:02} {:02}.{:02}.{:02}.png", day.0, day.1, day.2, s / 3600, s / 60 % 60, s % 60);
         if let Err(e) = a.v.create(&format!("Files/Sketches/{name}"), &png) {
-            a.toasts.problem(format!("The drawing couldn't be saved: {e}"));
-            return None;
+            return a.toasts.problem(format!("The drawing couldn't be saved: {e}. It's still in the sketch pad."));
         }
-        let to = self.note.clone().unwrap_or_else(|| "Inbox.md".into());
-        let line = format!("![[{name}]]");
         a.s.add("sketched");
-        self.marks.clear();
-        self.stale = true;
-        self.keep(a);
-        Some((to, line))
+        let _ = crate::later::keep(&a.data.join("sketch.json"), Vec::<Mark>::new());
+        a.sketch_line(to, format!("![[{name}]]"));
     }
 }
 
 impl App {
-    /// Closes the pad and puts the drawing into the page you're writing, if it's open; otherwise onto the end of the note.
-    fn put_sketch(&mut self, to: String, line: String) {
-        self.close(false);
+    /// Puts the line into the page you're writing, if it's open; otherwise onto the end of the note.
+    fn sketch_line(&mut self, to: String, line: String) {
         let writing = self
             .views
             .iter()
@@ -179,9 +222,6 @@ impl View for SketchPage {
     fn name(&self) -> &'static str {
         "sketch"
     }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
-    }
     fn state(&self) -> String {
         format!("{} marks, {}, {}", self.marks.len(), INKS[self.ink].0, SIZES[self.size].0)
     }
@@ -191,11 +231,11 @@ impl View for SketchPage {
     fn draw(&mut self, a: &mut App) {
         let (u, w, h, edge) = (a.u, a.g.w, a.g.h, a.edge());
         if !std::mem::replace(&mut self.begun, true) {
-            self.marks = fs::read(a.data.join("sketch.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+            self.marks = crate::base::kept_in(&a.data.join("sketch.json"));
             self.stale = true;
         }
         if std::mem::take(&mut self.stale) || self.shown.is_none() {
-            self.shown = paint(&self.marks).map(|s| px(s, (0, 0, SHEET.0 as u32, SHEET.1 as u32))).and_then(|p| at_once(&a.g, &p));
+            self.paint_new(a);
         }
         let about = self.note.as_deref().map_or_else(|| "Goes into your Inbox".into(), |n| format!("Goes into {}", stem(n)));
         let y = a.page_head(
@@ -209,17 +249,7 @@ impl View for SketchPage {
                         a.with_view::<SketchPage, _>(|s, a| s.undo(a));
                     }),
                 ),
-                (
-                    Some("check"),
-                    "Put it in the note".into(),
-                    act(|a| {
-                        let mut done = None;
-                        a.with_view::<SketchPage, _>(|s, a| done = s.finish(a));
-                        if let Some((to, line)) = done {
-                            a.put_sketch(to, line);
-                        }
-                    }),
-                ),
+                (Some("check"), "Put it in the note".into(), act(App::finish_sketch)),
             ],
         );
         a.ui.row = 3;
@@ -326,7 +356,7 @@ mod tests {
         let m = Mark { ink: 1, width: 7.0, points: vec![(400.0, 300.0, 0.5), (600.0, 300.0, 0.5)] };
         let cut = drawn(std::slice::from_ref(&m)).unwrap();
         assert_eq!(cut, (358, 258, 283, 83));
-        let p = px(paint(&[m]).unwrap(), cut);
+        let p = px(&paint(&[m]).unwrap(), cut);
         assert_eq!((p.w, p.h, p.px.len()), (283, 83, 283 * 83 * 4));
         // Red in the middle of the line (blue, green, red), paper in the corner.
         assert_eq!(&p.px[((41 * 283 + 140) * 4) as usize..][..3], &[46, 58, 206]);

@@ -26,7 +26,8 @@ impl Shelf {
             let (Some(name), Some(stamp), Some(size), Some(long)) = (number(i), number(i + 8), number(i + 16), number(i + 24)) else {
                 break;
             };
-            let (from, to) = (i + 32 + name as usize, i + 32 + name as usize + long as usize);
+            let Some(from) = (i + 32).checked_add(name as usize) else { break };
+            let Some(to) = from.checked_add(long as usize) else { break };
             let Some(name) = all.get(i + 32..from).and_then(|b| std::str::from_utf8(b).ok()) else { break };
             if to > all.len() {
                 break;
@@ -58,7 +59,7 @@ pub fn fill(file: &Path, notes: &[(File, Arc<Note>)]) -> std::io::Result<()> {
         all.extend_from_slice(n.text.as_bytes());
     }
     let part = file.with_extension("part");
-    fs::write(&part, &all)?;
+    crate::base::write_through(&part, &all)?;
     fs::rename(&part, file)
 }
 

@@ -670,9 +670,6 @@ impl View for MapPage {
     fn name(&self) -> &'static str {
         "map"
     }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
-    }
     fn changed(&mut self, a: &mut App) {
         self.fill(a);
     }

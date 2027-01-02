@@ -12,11 +12,11 @@ pub const SKIES: [(&str, &str); 4] = [
     ("sky:Projects", "Only your projects, and the notes they lean on."),
     ("sky:Days", "Your days and loose notes, and what they're about."),
 ];
-/// Its name, its title, its icon, its painting with its colours, and what it does.
 /// The tool whose page has this name.
 pub fn key_named(view: &str) -> Option<&'static str> {
     ALL.iter().map(|t| t.0).find(|k| *k == view)
 }
+/// Its name, its title, its icon, its painting with its colours, and what it does.
 pub const ALL: [(&str, &str, &str, &str, usize, &str); 114] = [
     (
         "psd",

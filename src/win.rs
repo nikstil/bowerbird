@@ -23,6 +23,59 @@ use windows::core::*;
 
 /// Something for the app to do as soon as it can.
 pub type Wake = std::sync::Arc<dyn Fn() + Send + Sync>;
+/// A picture from the clipboard: a PNG file, or only its pixels.
+pub enum CopiedPicture {
+    File(Vec<u8>),
+    Pixels(Vec<u8>),
+}
+impl CopiedPicture {
+    pub fn png(self) -> Option<Vec<u8>> {
+        match self {
+            CopiedPicture::File(f) => Some(f),
+            CopiedPicture::Pixels(p) => crate::pics::png(&crate::pics::unpack(&bitmap_file(&p)?)?),
+        }
+    }
+}
+/// A picture on its way to the clipboard: as a PNG file, and as plain rows from the bottom up for programs that only take those. Making it
+/// takes a moment for a large picture, so do it on the side (see `App::copy_png`).
+pub struct ForClipboard {
+    png: Vec<u8>,
+    rows: Option<(u32, u32, Vec<u8>)>,
+}
+impl ForClipboard {
+    pub fn new(png: Vec<u8>) -> ForClipboard {
+        let rows = crate::pics::unpack(&png).map(|p| {
+            let mut rows = Vec::with_capacity(p.px.len());
+            p.px.chunks_exact(p.w as usize * 4).rev().for_each(|r| rows.extend_from_slice(r));
+            (p.w, p.h, rows)
+        });
+        ForClipboard { png, rows }
+    }
+}
+/// The pixels of the clipboard are a .bmp file without its first 14 bytes.
+fn bitmap_file(dib: &[u8]) -> Option<Vec<u8>> {
+    let number = |i: usize| dib.get(i..i + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let (head, bits, packed, colours) = (number(0)?, number(12)? >> 16, number(16)?, number(32)?);
+    if !(40..=200).contains(&head) || bits > 32 {
+        return None;
+    }
+    let masks = match packed {
+        3 if head == 40 => 12,
+        6 if head == 40 => 16,
+        _ => 0,
+    };
+    let colours = if colours == 0 && bits <= 8 { 1 << bits } else { colours.min(256) };
+    let at = 14 + head + masks + colours * 4;
+    if dib.len() + 14 <= at as usize {
+        return None;
+    }
+    let mut file = b"BM".to_vec();
+    file.extend((dib.len() as u32 + 14).to_le_bytes());
+    file.extend([0; 4]);
+    file.extend(at.to_le_bytes());
+    file.extend_from_slice(dib);
+    Some(file)
+}
 #[derive(Default)]
 pub struct Os {
     /// Wakes the app up when something happened elsewhere.
@@ -196,7 +249,7 @@ impl Os {
             return true;
         }
         unsafe {
-            if OpenClipboard(Some(self.window)).is_err() {
+            if !self.clipboard() {
                 return false;
             }
             let _ = EmptyClipboard();
@@ -222,7 +275,7 @@ impl Os {
             return self.clip.clone();
         }
         unsafe {
-            if OpenClipboard(Some(self.window)).is_err() {
+            if !self.clipboard() {
                 return String::new();
             }
             let t = GetClipboardData(CF_UNICODETEXT.0 as u32)
@@ -247,19 +300,28 @@ impl Os {
             t.replace("\r\n", "\n")
         }
     }
+    /// Takes hold of the clipboard. Another program may have it for a moment, so it's tried a few times.
+    fn clipboard(&self) -> bool {
+        (0..7).any(|i| {
+            if i > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(3));
+            }
+            unsafe { OpenClipboard(Some(self.window)) }.is_ok()
+        })
+    }
     /// A picture on the clipboard, as a PNG file.
     pub fn paste_picture(&mut self) -> Option<Vec<u8>> {
+        self.copied_picture()?.png()
+    }
+    /// The picture on the clipboard as it lies there. Making a PNG file of it can take a moment, so that's for another thread.
+    pub fn copied_picture(&mut self) -> Option<CopiedPicture> {
         if !self.real {
             return None;
         }
         unsafe {
-            OpenClipboard(Some(self.window)).ok()?;
-            let png = RegisterClipboardFormatW(w!("PNG"));
-            let text = IsClipboardFormatAvailable(CF_UNICODETEXT.0 as u32).is_ok();
-            let got = if text {
-                None
-            } else {
-                GetClipboardData(png).ok().and_then(|h| {
+            self.clipboard().then_some(())?;
+            let take = |kind: u32| {
+                GetClipboardData(kind).ok().and_then(|h| {
                     let g = HGLOBAL(h.0);
                     let p = GlobalLock(g) as *const u8;
                     if p.is_null() {
@@ -270,13 +332,22 @@ impl Os {
                     Some(v)
                 })
             };
+            let text = IsClipboardFormatAvailable(CF_UNICODETEXT.0 as u32).is_ok();
+            let got = if text {
+                None
+            } else {
+                // Many programs, and the Print Screen key, only leave plain pixels.
+                take(RegisterClipboardFormatW(w!("PNG")))
+                    .map(CopiedPicture::File)
+                    .or_else(|| take(CF_DIB.0 as u32).map(CopiedPicture::Pixels))
+            };
             let _ = CloseClipboard();
             got
         }
     }
     /// Puts a picture on the clipboard, given as a PNG file: as that, and as plain pixels for programs that only know those.
-    pub fn copy_picture(&mut self, png: &[u8]) -> bool {
-        self.clip = format!("a picture of {} KB", png.len() / 1024);
+    pub fn copy_picture(&mut self, p: &ForClipboard) -> bool {
+        self.clip = format!("a picture of {} KB", p.png.len() / 1024);
         if !self.real {
             return true;
         }
@@ -298,25 +369,23 @@ impl Os {
                 })
                 .is_some()
         };
-        let plain = crate::pics::unpack(png);
         unsafe {
-            if OpenClipboard(Some(self.window)).is_err() {
+            if !self.clipboard() {
                 return false;
             }
             let _ = EmptyClipboard();
-            let mut ok = give(RegisterClipboardFormatW(w!("PNG")), &[png]);
-            if let Some(p) = plain {
+            let mut ok = give(RegisterClipboardFormatW(w!("PNG")), &[&p.png]);
+            if let Some((w, h, rows)) = &p.rows {
                 let head = BITMAPINFOHEADER {
                     biSize: 40,
-                    biWidth: p.w as i32,
-                    biHeight: p.h as i32,
+                    biWidth: *w as i32,
+                    biHeight: *h as i32,
                     biPlanes: 1,
                     biBitCount: 32,
-                    biSizeImage: p.w * p.h * 4,
+                    biSizeImage: w * h * 4,
                     ..Default::default()
                 };
-                let rows: Vec<u8> = p.px.chunks_exact(p.w as usize * 4).rev().flatten().copied().collect();
-                ok |= give(CF_DIB.0 as u32, &[std::slice::from_raw_parts(&head as *const _ as *const u8, 40), &rows]);
+                ok |= give(CF_DIB.0 as u32, &[std::slice::from_raw_parts(&head as *const _ as *const u8, 40), rows]);
             }
             let _ = CloseClipboard();
             ok
@@ -334,7 +403,8 @@ impl Os {
     pub fn has_picture(&self) -> bool {
         self.real
             && unsafe {
-                IsClipboardFormatAvailable(RegisterClipboardFormatW(w!("PNG"))).is_ok()
+                (IsClipboardFormatAvailable(RegisterClipboardFormatW(w!("PNG"))).is_ok()
+                    || IsClipboardFormatAvailable(CF_DIB.0 as u32).is_ok())
                     && IsClipboardFormatAvailable(CF_UNICODETEXT.0 as u32).is_err()
             }
     }
@@ -409,7 +479,6 @@ impl Os {
         !on.as_bool()
     }
 }
-#[allow(non_snake_case)]
 /// Whether a path leads to another computer, which can take long to answer or be away.
 pub fn far(p: &Path) -> bool {
     let s = p.to_string_lossy();
@@ -847,7 +916,6 @@ pub fn plugged_in() -> bool {
     let mut s = SYSTEM_POWER_STATUS::default();
     unsafe { GetSystemPowerStatus(&mut s).is_err() || s.ACLineStatus != 0 }
 }
-/// Milliseconds since Windows started this program.
 /// How long the processor has worked for the app, in seconds.
 pub fn worked() -> f64 {
     use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
@@ -856,6 +924,7 @@ pub fn worked() -> f64 {
     let _ = unsafe { GetProcessTimes(GetCurrentProcess(), a, b, k, u) };
     [k, u].iter().map(|f| ((f.dwHighDateTime as u64) << 32 | f.dwLowDateTime as u64) as f64 / 1e7).sum()
 }
+/// Milliseconds since Windows started this program.
 pub fn since_start() -> f64 {
     use windows::Win32::{
         Foundation::FILETIME,
@@ -871,6 +940,45 @@ pub fn since_start() -> f64 {
 }
 #[cfg(test)]
 mod tests {
+    /// What Print Screen leaves: 32 bits, the lowest row first. And 24 bits, with rows that are filled up to four bytes.
+    #[test]
+    fn plain_pixels_become_a_picture() {
+        let head = |w: i32, h: i32, bits: u16, packed: u32| {
+            let mut d = vec![];
+            d.extend(40u32.to_le_bytes());
+            d.extend(w.to_le_bytes());
+            d.extend(h.to_le_bytes());
+            d.extend(1u16.to_le_bytes());
+            d.extend(bits.to_le_bytes());
+            d.extend(packed.to_le_bytes());
+            d.extend([0; 20]);
+            d
+        };
+        let (red, blue) = ([0u8, 0, 255, 0], [255u8, 0, 0, 0]);
+        let mut d = head(2, 2, 32, 0);
+        for c in [blue, blue, red, blue] {
+            d.extend(c);
+        }
+        let mut masked = head(2, 2, 32, 3);
+        for m in [0x00ff_0000u32, 0xff00, 0xff] {
+            masked.extend(m.to_le_bytes());
+        }
+        masked.extend(&d[40..]);
+        let mut small = head(2, 2, 24, 0);
+        for row in [[blue, blue], [red, blue]] {
+            for c in row {
+                small.extend(&c[..3]);
+            }
+            small.extend([0, 0]);
+        }
+        for d in [d, masked, small] {
+            let png = super::CopiedPicture::Pixels(d).png().unwrap();
+            let p = crate::pics::unpack(&png).unwrap();
+            assert_eq!((p.w, p.h), (2, 2));
+            assert_eq!([&p.px[..4], &p.px[4..8]], [&[0, 0, 255, 255], &[255, 0, 0, 255]]);
+        }
+        assert!(super::bitmap_file(&[40, 0, 0, 0]).is_none());
+    }
     /// Programs that were removed are left out, everything else stays.
     #[test]
     fn leftovers() {

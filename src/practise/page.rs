@@ -241,7 +241,8 @@ impl App {
                 a.practise.learned.cards.remove(&c.key);
             }
             a.practise.learned.changed();
-            a.undo_with(format!("“{}” begins from nothing.", e.name), move |a| {
+            a.toasts.with("rotate-ccw", format!("“{}” begins from nothing. Ctrl+Z undoes it.", e.name), act(|a| a.undo()));
+            a.undo_with(format!("“{}” is as far as it was before.", e.name), move |a| {
                 a.practise.learned.cards = was.clone();
                 a.practise.learned.changed();
                 true
@@ -255,7 +256,12 @@ impl App {
             a.practise.learned.changed();
             a.practise.looked = None;
             let id = e.id.clone();
-            a.undo_with(format!("“{}” isn't a deck any more. The note is still there.", e.name), move |a| {
+            a.toasts.with(
+                "x",
+                format!("“{}” isn't a deck any more. The note is still there. Ctrl+Z undoes it.", e.name),
+                act(|a| a.undo()),
+            );
+            a.undo_with(format!("“{}” is a deck again.", e.name), move |a| {
                 a.practise.learned.hidden.retain(|x| *x != id);
                 a.practise.learned.changed();
                 a.practise.looked = None;
@@ -268,9 +274,6 @@ impl App {
 impl View for PractisePage {
     fn name(&self) -> &'static str {
         "practise"
-    }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
     }
     fn hints(&self, a: &App) -> Vec<(Cap, &'static str)> {
         if a.practise.decks.iter().any(|d| card(d) == a.ui.focus) {

@@ -67,6 +67,8 @@ pub struct Tune {
     at: usize,
     come: Option<mpsc::Receiver<(windows::core::Result<Player>, Option<Shot>)>>,
     p: Option<Player>,
+    /// How many before it, one after the other, couldn't be played.
+    failed: u32,
 }
 
 fn song(p: &Path) -> Song {
@@ -79,6 +81,7 @@ fn song(p: &Path) -> Song {
 fn find_songs(folders: Vec<(PathBuf, u32, bool)>, added: Vec<String>) -> Vec<Song> {
     let mut all: Vec<(i64, PathBuf, bool)> =
         added.into_iter().map(|p| (i64::MAX, p.into(), true)).filter(|x: &(i64, PathBuf, bool)| x.1.is_file()).collect();
+    let mut had: std::collections::HashSet<PathBuf> = all.iter().map(|x| x.1.clone()).collect();
     for (folder, deep, sure) in folders {
         if folder.as_os_str().is_empty() || win::far(&folder) {
             continue;
@@ -92,7 +95,7 @@ fn find_songs(folders: Vec<(PathBuf, u32, bool)>, added: Vec<String>) -> Vec<Son
                     if d < deep {
                         todo.push((p, d + 1));
                     }
-                } else if is_song(&p.to_string_lossy()) && m.len() > 20_000 && !all.iter().any(|x| x.1 == p) {
+                } else if is_song(&p.to_string_lossy()) && m.len() > 20_000 && had.insert(p.clone()) {
                     let at = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64);
                     all.push((at, p, sure));
                 }
@@ -101,7 +104,21 @@ fn find_songs(folders: Vec<(PathBuf, u32, bool)>, added: Vec<String>) -> Vec<Son
     }
     all.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
     all.truncate(2000);
-    all.into_iter().map(|(_, p, sure)| (song(&p), sure)).filter(|(s, sure)| *sure || s.secs >= 45.0).map(|x| x.0).collect()
+    // What's in a file is read once, as long as the file stays as it is.
+    type Read = std::collections::HashMap<PathBuf, (Option<std::time::SystemTime>, Song)>;
+    static READ: std::sync::LazyLock<std::sync::Mutex<Read>> = std::sync::LazyLock::new(Default::default);
+    let facts = |p: &Path| {
+        let time = std::fs::metadata(p).and_then(|m| m.modified()).ok();
+        if let Some((t, s)) = READ.lock().unwrap().get(p)
+            && *t == time
+        {
+            return s.clone();
+        }
+        let s = song(p);
+        READ.lock().unwrap().insert(p.into(), (time, s.clone()));
+        s
+    };
+    all.into_iter().map(|(_, p, sure)| (facts(&p), sure)).filter(|(s, sure)| *sure || s.secs >= 45.0).map(|x| x.0).collect()
 }
 
 impl App {
@@ -175,7 +192,7 @@ impl App {
             level: Some(if self.s.film_mute { 0.0 } else { self.s.film_level as f32 / 100.0 }),
             film: 0.0,
         };
-        self.tune = Some(Tune { heard, list, at, come: Some(come), p: None });
+        self.tune = Some(Tune { heard, list, at, come: Some(come), p: None, failed: 0 });
         self.web.news = true;
     }
     pub fn end_tune(&mut self) {
@@ -255,14 +272,20 @@ impl App {
             }
         }
         let (list, at, title) = (t.list.clone(), t.at, t.heard.title.clone());
-        if bad {
-            self.toasts.problem(format!("Windows can't play {title}."));
-        }
         if !bad && !done {
             return;
         }
-        if at + 1 < list.len() {
+        // After three in a row it stops trying, instead of going through all of them.
+        let failed = if bad { t.failed + 1 } else { 0 };
+        if bad {
+            let more = if failed == 3 && at + 1 < list.len() { " That's three in a row, so I've stopped." } else { "" };
+            self.toasts.problem(format!("Windows can't play {title}.{more}"));
+        }
+        if at + 1 < list.len() && failed < 3 {
             self.play_songs(list, at + 1);
+            if let Some(t) = &mut self.tune {
+                t.failed = failed;
+            }
         } else if bad {
             self.end_tune();
         } else {
@@ -320,7 +343,17 @@ impl App {
         if new.is_empty() {
             return self.toasts.problem("That isn't a sound file.");
         }
-        let mut list: Vec<Song> = new.iter().map(|p| song(Path::new(p))).collect();
+        let read = |new: &[String]| new.iter().map(|p| song(Path::new(p))).collect::<Vec<Song>>();
+        if new.len() > 3 && !self.testing {
+            // (Each file has to be opened for its name and its artist.)
+            return self.in_background(move || {
+                let list = read(&new);
+                Box::new(move |a: &mut App| a.play_read(list, new))
+            });
+        }
+        self.play_read(read(&new), new);
+    }
+    fn play_read(&mut self, mut list: Vec<Song>, new: Vec<String>) {
         let n = list.len();
         list.extend(self.mine.list.iter().filter(|s| !new.contains(&s.path)).cloned());
         self.s.added_songs.retain(|p| !new.contains(p));
@@ -948,6 +981,9 @@ impl View for PlayerPage {
             let b = r(edge, off + top, room, lh);
             a.ui.row = 30 + n as u32;
             self.body.at(k, top, top + lh);
+            if n > 0 && !self.body.near(a, k, top, top + lh) {
+                continue;
+            }
             a.ui.put(&a.g, k, b, Act::Tell(100 + n as u32));
             if b.y > h || b.bottom() < y - 30.0 * u {
                 continue;

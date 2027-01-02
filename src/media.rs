@@ -836,9 +836,6 @@ impl View for Gallery {
     fn name(&self) -> &'static str {
         "gallery"
     }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
-    }
     fn changed(&mut self, a: &mut App) {
         let on = self.on(a).map(|o| o.key());
         self.fill(a);

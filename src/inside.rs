@@ -95,7 +95,8 @@ fn pdfs(folders: &[PathBuf], most: usize) -> Vec<(PathBuf, u64)> {
                 found.push((e.path(), t));
             }
         }
-        if found.len() >= most {
+        // (A folder with very many of them doesn't keep the others from being looked at.)
+        if found.len() >= most * 40 {
             break;
         }
     }
@@ -161,40 +162,61 @@ fn read_apart(folders: Vec<PathBuf>, keep: PathBuf, index: Index) {
 fn keep_index(keep: &Path, index: &Index) {
     let list: Vec<(PathBuf, Read)> = index.lock().unwrap().iter().map(|(k, v)| (k.clone(), v.clone())).collect();
     if let Ok(b) = serde_json::to_vec(&list) {
-        let _ = fs::write(keep, b);
+        let _ = crate::base::put_file(keep, &b);
     }
 }
 
 /// A few words around the first place they're found. None if one of them isn't there.
 pub fn snippet(text: &str, words: &[String]) -> Option<String> {
-    let low = text.to_lowercase();
-    if words.is_empty() || !words.iter().all(|w| low.contains(w.as_str())) {
-        return None;
+    let mut at = None;
+    for w in words {
+        let p = place_of(text, w)?;
+        at.get_or_insert(p);
     }
-    // (Lower case can change how long a letter is: the place is looked for by counting letters.)
-    let at = low[..low.find(words[0].as_str())?].chars().count();
-    let part: String = text.chars().skip(at.saturating_sub(30)).take(90).collect();
+    let at = at?;
+    let from = text[..at].char_indices().rev().nth(29).map_or(0, |x| x.0);
+    let part: String = text[from..].chars().take(90).collect();
     Some(part.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+/// Where a word in small letters is, however the text writes it. This runs through all of your PDFs with every letter you type.
+fn place_of(text: &str, word: &str) -> Option<usize> {
+    if !word.is_ascii() {
+        // (Small letters can be longer than large ones, so the place is found by counting letters.)
+        let low = text.to_lowercase();
+        let n = low[..low.find(word)?].chars().count();
+        return text.char_indices().nth(n).map(|x| x.0);
+    }
+    let (t, w) = (text.as_bytes(), word.as_bytes());
+    let (small, rest) = w.split_first()?;
+    let large = small.to_ascii_uppercase();
+    let last = t.len().checked_sub(w.len())?;
+    (0..=last).find(|i| (t[*i] == *small || t[*i] == large) && t[i + 1..i + w.len()].eq_ignore_ascii_case(rest))
 }
 
 /// The files whose name or words hold everything you typed: each with what to show about it, and how well it fits.
 pub fn matches(index: &Index, words: &[String], most: usize) -> Vec<(PathBuf, String, f32)> {
     let Ok(all) = index.lock() else { return vec![] };
-    let mut list: Vec<(PathBuf, String, f32, u64)> = all
+    let mut list: Vec<(&PathBuf, &Read, f32)> = all
         .iter()
         .filter_map(|(p, r)| {
             let name = p.file_name()?.to_string_lossy().to_lowercase();
             if words.iter().all(|w| name.contains(w.as_str())) {
-                let folder = p.parent().and_then(|f| f.file_name()).map_or_else(String::new, |f| f.to_string_lossy().into_owned());
-                Some((p.clone(), format!("In {folder}"), 7.0, r.time))
+                Some((p, r, 7.0))
             } else {
-                snippet(&r.words, words).map(|s| (p.clone(), format!("“…{s}…”"), 3.0, r.time))
+                (!words.is_empty() && words.iter().all(|w| place_of(&r.words, w).is_some())).then_some((p, r, 3.0))
             }
         })
         .collect();
-    list.sort_by(|a, b| b.2.total_cmp(&a.2).then(b.3.cmp(&a.3)));
+    list.sort_by(|a, b| b.2.total_cmp(&a.2).then(b.1.time.cmp(&a.1.time)));
     list.truncate(most);
-    list.into_iter().map(|x| (x.0, x.1, x.2)).collect()
+    let about = |p: &Path, r: &Read, score: f32| {
+        if score > 5.0 {
+            format!("In {}", p.parent().and_then(|f| f.file_name()).map_or_else(String::new, |f| f.to_string_lossy().into_owned()))
+        } else {
+            format!("“…{}…”", snippet(&r.words, words).unwrap_or_default())
+        }
+    };
+    list.into_iter().map(|(p, r, s)| (p.clone(), about(p, r, s), s)).collect()
 }
 
 impl App {
@@ -224,12 +246,17 @@ impl App {
             self.sound(Sound::End);
             return self.toasts.with("clipboard", "Copy a slide first (Win + Shift + S takes one), then catch it here.", Act::None);
         };
-        let words = read_picture(&png).unwrap_or_default().trim().to_string();
+        self.in_background(move || {
+            let words = read_picture(&png).unwrap_or_default().trim().to_string();
+            Box::new(move |a: &mut App| a.keep_slide(&png, &words))
+        });
+    }
+    fn keep_slide(&mut self, png: &[u8], words: &str) {
         let day = civil(self.now);
         let s = self.now.rem_euclid(DAY);
         let stamp = format!("{}-{:02}-{:02} {:02}.{:02}.{:02}", day.0, day.1, day.2, s / 3600, s / 60 % 60, s % 60);
         let name = format!("Slide {stamp}.png");
-        if let Err(e) = self.v.create(&format!("Files/Slides/{name}"), &png) {
+        if let Err(e) = self.v.create(&format!("Files/Slides/{name}"), png) {
             return self.toasts.problem(format!("Couldn't keep the slide: {e}"));
         }
         let heading = words.lines().find(|l| l.trim().len() > 2).map_or("A slide", str::trim);

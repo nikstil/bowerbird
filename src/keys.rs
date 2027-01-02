@@ -16,6 +16,7 @@ const KEYS: &[(&str, &[Row])] = &[
             (&["X"], "□", "Tick off"),
             (&["O"], "≡", "Options"),
             (&["Ctrl", "J"], "Create", "What you used last"),
+            (&["Ctrl", "Q"], "L2", "Ring menu, on a controller with the right stick"),
             (&["Ctrl", "Shift", "H"], "", "To the menu and back"),
             (&["Ctrl", "Shift", "T"], "", "Reopen a closed page"),
             (&["Ctrl", "Z"], "", "Undo"),
@@ -81,7 +82,12 @@ const KEYS: &[(&str, &[Row])] = &[
     ),
     (
         "On Home",
-        &[(&["←", "→"], "D-pad", "Another category"), (&["↑", "↓"], "D-pad", "Through its list"), (&["Esc"], "○", "Back to the top")],
+        &[
+            (&["←", "→"], "D-pad", "Another category"),
+            (&["↑", "↓"], "D-pad", "Through its list"),
+            (&["1", "9"], "", "The first to the ninth in its list"),
+            (&["Esc"], "○", "Back to the top"),
+        ],
     ),
     ("In the browser", &[(&["Ctrl", "L"], "△", "Type an address")]),
     ("In the player", &[(&["Space"], "", "Pause and go on"), (&["←", "→"], "D-pad", "On the bar: 10 seconds back or on")]),
@@ -119,6 +125,7 @@ const KEYS: &[(&str, &[Row])] = &[
             (&["Ctrl", "B"], "", "Bold"),
             (&["Ctrl", "I"], "", "Italic"),
             (&["Ctrl", "V"], "", "Paste, also a picture"),
+            (&["Ctrl", "Shift", "V"], "", "Paste without odd spaces and signs"),
             (&["Ctrl", "Z"], "", "Undo"),
             (&["Ctrl", "Shift", "Z"], "", "Redo"),
         ],
@@ -449,7 +456,7 @@ impl Keys {
         let t = font(size);
         let plus = |caps: &[&str], i: usize| {
             i > 0
-                && !matches!(caps[0], "←" | "↑" | "Q" | "+" | "[" | "PgUp" | "Home" | ",")
+                && !matches!(caps[0], "←" | "↑" | "Q" | "+" | "[" | "PgUp" | "Home" | "," | "1")
                 && !(matches!(caps[0], "Alt" | "Shift") && i == 2)
         };
         let plus_w = a.g.wide("+", t) + 5.0 * u;

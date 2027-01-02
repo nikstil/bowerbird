@@ -541,7 +541,7 @@ impl App {
         match path {
             Some(p) => {
                 let p = p.replace('\\', "/");
-                let src = if Path::new(&p).is_absolute() { Src::File(p.clone().into(), 0) } else { self.file_src(&p) };
+                let src = self.any_src(&p);
                 self.colours_of(src, stem(&p), p.clone());
             }
             None => {
@@ -559,8 +559,7 @@ impl App {
         let list: Vec<Swatch> =
             s.colours.iter().enumerate().filter_map(|(i, c)| Some(Swatch { c: parse(c)?, at: s.places.get(i).copied() })).collect();
         let full = self.picture_path(&s.from);
-        let src = (!s.from.is_empty() && full.is_file())
-            .then(|| if Path::new(&s.from).is_absolute() { Src::File(full, 0) } else { self.file_src(&s.from) });
+        let src = (!s.from.is_empty() && full.is_file()).then(|| self.any_src(&s.from));
         self.page(Colours { src, title: s.name, from: s.from, list, ..Default::default() });
     }
     /// Says that something is on the clipboard now.
@@ -593,7 +592,7 @@ impl Shelf {
             .into_iter()
             .take(36)
             .map(|(_, p)| {
-                let s = if Path::new(&p).is_absolute() { Src::File((&p).into(), 0) } else { a.file_src(&p) };
+                let s = a.any_src(&p);
                 (p, s)
             })
             .collect();
@@ -982,9 +981,6 @@ impl Colours {
 impl View for Colours {
     fn name(&self) -> &'static str {
         "palette"
-    }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
     }
     fn scene(&self, _a: &App) -> Option<Src> {
         self.src.clone().or(Some(Src::Paint("ribbons", "Colours".into(), Some(8))))

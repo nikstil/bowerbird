@@ -1,5 +1,6 @@
 //! Pages over the home screen: everything in a section as a grid, all to-dos, and the trophies.
 use crate::{app::*, base::*, cups, cups::all::Won, gfx::*, home::*, pics::*, sounds::Sound, ui::*, vault::*, world};
+use std::rc::Rc;
 
 /// What scrolls on a page. It follows the focus.
 #[derive(Default)]
@@ -23,9 +24,18 @@ impl Body {
         }
         self.cells.clear();
     }
-    /// Remembers where something is, counted from the top of all of it.
+    /// Remembers where something begins and ends, both counted from the top of all of it.
     pub fn at(&mut self, key: u64, from: f32, to: f32) {
+        debug_assert!(to >= from, "a row that ends ({to}) before it begins ({from})");
         self.cells.push((key, from, to));
+    }
+    /// Whether something is near enough to be put down for the mouse and the keys: at most two screens from where the page is or is
+    /// going, or what you're on. Thousands of rows nobody sees would cost time in every picture.
+    pub fn near(&self, a: &App, key: u64, from: f32, to: f32) -> bool {
+        let h = a.g.h;
+        key == a.ui.focus
+            || a.ui.want == Some(key)
+            || [self.scroll.at, self.scroll.to].iter().any(|s| to > s - h * 2.0 && from < s + h * 3.0)
     }
     pub fn begin(&mut self, a: &mut App, y: f32) {
         let (w, h, u) = (a.g.w, a.g.h, a.u);
@@ -155,7 +165,9 @@ pub struct Shelf {
     kind: Option<String>,
     only: Option<String>,
     new: bool,
-    items: Vec<Item>,
+    items: Vec<Rc<Item>>,
+    /// Their ids, one for each.
+    keys: Vec<u64>,
     all: usize,
     body: Body,
     begun: bool,
@@ -191,7 +203,8 @@ impl Shelf {
         if self.things() {
             self.all = l.len();
         }
-        self.items = l;
+        self.keys = l.iter().map(|i| cell_id(&i.id)).collect();
+        self.items = l.into_iter().map(Rc::new).collect();
     }
     fn again(&mut self, a: &mut App) {
         self.fill(a);
@@ -207,7 +220,7 @@ impl View for Shelf {
     }
     fn hints(&self, a: &App) -> Vec<(Cap, &'static str)> {
         let mut l = vec![(Cap::Open, "Open")];
-        if self.items.iter().any(|i| cell_id(&i.id) == a.ui.focus) {
+        if self.keys.contains(&a.ui.focus) {
             l.push((Cap::Options, "Options"));
         }
         l.extend([(Cap::Back, "Back"), (Cap::Search, "Search"), (Cap::Left, ""), (Cap::Right, "Switch section")]);
@@ -217,11 +230,11 @@ impl View for Shelf {
         if !self.begun {
             self.begun = true;
             self.fill(a);
-            a.ui.want = self.items.first().map(|i| cell_id(&i.id));
+            a.ui.want = self.keys.first().copied();
         }
         let (u, w, h, edge) = (a.u, a.g.w, a.g.h, a.edge());
         let kind = self.kind.as_deref().and_then(kind);
-        a.ui.fallback = self.items.first().map_or(id("page back"), |i| cell_id(&i.id));
+        a.ui.fallback = self.keys.first().copied().unwrap_or(id("page back"));
         let title = match kind {
             Some(k) => k.many.to_string(),
             None if self.section.is_empty() => "All notes".into(),
@@ -295,14 +308,18 @@ impl View for Shelf {
             let (c, l) = (n % cols, n / cols);
             let top = 12.0 * u + l as f32 * (ch + gy);
             let b = r(edge + c as f32 * (cw + gx), y + top - at, cw, ah);
-            let i = &self.items[n];
-            let key = cell_id(&i.id);
-            a.ui.row = row0 + l as u32;
+            let key = self.keys[n];
             self.body.at(key, top, top + ch);
+            // (The first one is always there: it's where you come in from above.)
+            if n > 0 && !self.body.near(a, key, top, top + ch) {
+                continue;
+            }
+            let i = self.items[n].clone();
+            a.ui.row = row0 + l as u32;
             let (it, it2) = (i.clone(), i.clone());
             {
                 let s = a.ui.put(&a.g, key, r(b.x, b.y, cw, ch), act(move |a| a.open_item(&it)));
-                s.alt = act(move |a| a.options(it2.clone(), false));
+                s.alt = act(move |a| a.options(Item::clone(&it2), false));
                 s.first = c == 0 && l == 0;
             }
             if b.y > h || b.y + ch < y - 30.0 * u {
@@ -311,7 +328,6 @@ impl View for Shelf {
             let rad = 16.0 * u;
             let hot = a.ui.ease(key ^ 3, (a.ui.hot(key) || a.ui.lit(key)) as u8 as f32, 0.15);
             let p = b.zoomed(1.0 + 0.02 * hot);
-            let i = self.items[n].clone();
             if i.thing().is_some() {
                 a.draw_face(&i, p, rad, 0.4);
             } else {
@@ -624,9 +640,6 @@ impl View for TrophyPage {
         l.extend([(Cap::Back, "Back"), (Cap::Left, ""), (Cap::Right, "Switch section")]);
         l
     }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
-    }
     fn press(&mut self, a: &mut App, n: u32) {
         if n == 5000 || n == 5001 {
             let games = n == 5001;
@@ -752,6 +765,7 @@ impl App {
             only: None,
             new: section == "Games" || section.is_empty(),
             items: vec![],
+            keys: vec![],
             all: 0,
             body: Body::default(),
             begun: false,

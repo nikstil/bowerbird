@@ -1,0 +1,3 @@
+# What the program needs of Microsoft's C library goes into it. Otherwise it only starts on computers that have the Visual C++ files.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

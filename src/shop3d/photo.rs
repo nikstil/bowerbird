@@ -1,8 +1,6 @@
 //! Measuring from a photo, and matching a camera to it for Blender.
 use super::check::{Told, run};
-use crate::{
-    app::*, blender, boxes::Form, design::read_for, gfx::*, mockup::Art, pages::*, paintshop, pics::at_once, sounds::Sound, ui::*,
-};
+use crate::{app::*, blender, boxes::Form, design::read_for, gfx::*, mockup::Art, pages::*, paintshop, sounds::Sound, ui::*};
 use std::{
     rc::Rc,
     sync::{Arc, Mutex},
@@ -105,7 +103,7 @@ pub fn camera(points: &[(f32, f32)], w: f32, h: f32) -> Result<Camera, &'static 
 pub struct PhotoPage {
     job: Job,
     file: Option<String>,
-    art: Option<Rc<Art>>,
+    art: Option<Arc<Art>>,
     pic: Option<Rc<Pic>>,
     /// In the photo's own points.
     points: Vec<(f32, f32)>,
@@ -135,8 +133,8 @@ impl PhotoPage {
     }
     fn got(&mut self, a: &mut App, path: String, art: Option<Art>) {
         let Some(art) = art else { return a.toasts.problem("That file can't be read as a picture.") };
-        self.pic = at_once(&a.g, &paintshop::pixels_of(&art));
-        self.art = Some(Rc::new(art));
+        self.pic = paintshop::shown(a, &art);
+        self.art = Some(Arc::new(art));
         self.file = Some(path.to_string());
         self.points.clear();
     }
@@ -191,11 +189,7 @@ impl PhotoPage {
         let dir = a.data.join("blendcheck");
         let script = dir.join("camera.py");
         let photo = dir.join("photo.png");
-        let Some(png) = crate::pics::png(&paintshop::pixels_of(&art)) else { return a.toasts.problem("The photo couldn't be written.") };
-        if let Err(e) = std::fs::create_dir_all(&dir)
-            .and_then(|_| std::fs::write(&script, include_str!("camera.py")))
-            .and_then(|_| std::fs::write(&photo, png))
-        {
+        if let Err(e) = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&script, include_str!("camera.py"))) {
             return a.toasts.problem(format!("A folder for it couldn't be made: {e}"));
         }
         let folder = a.v.full("Files/Cameras");
@@ -209,7 +203,13 @@ impl PhotoPage {
         self.told = Default::default();
         self.making = Some(out);
         let (told, wake) = (self.told.clone(), a.wake.clone());
-        let job = move || run(exe, None, script, args, told, wake);
+        let job = move || {
+            // (Without the photo Blender says so itself.)
+            if let Some(png) = crate::pics::png(&paintshop::pixels_of(&art)) {
+                let _ = std::fs::write(&photo, png);
+            }
+            run(exe, None, script, args, told, wake)
+        };
         if a.testing {
             job();
         } else {
@@ -241,9 +241,6 @@ impl View for PhotoPage {
             Job::Measure => "measure",
             Job::Camera => "camera",
         }
-    }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
     }
     fn state(&self) -> String {
         let l: Vec<String> = self.lengths().iter().map(|v| format!("{v:.2}")).collect();

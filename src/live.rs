@@ -67,9 +67,6 @@ impl View for MirrorPage {
     fn name(&self) -> &'static str {
         "mirror"
     }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
-    }
     fn state(&self) -> String {
         format!("showing {}", self.title)
     }
@@ -232,7 +229,7 @@ impl App {
                 if l.closing {
                     continue;
                 }
-                let Some(m) = l.view.as_mut().and_then(|v| v.any()).and_then(|v| v.downcast_mut::<MirrorPage>()) else { continue };
+                let Some(m) = l.view.as_mut().and_then(|v| kind_of::<MirrorPage>(&mut **v)) else { continue };
                 if !unsafe { IsWindow(Some(HWND(m.source as _))) }.as_bool() {
                     m.gone = true;
                     continue;

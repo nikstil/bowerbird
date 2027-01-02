@@ -135,6 +135,8 @@ pub struct Snip {
     /// The part you chose, and it with what you drew.
     cut: Option<Px>,
     shown: Option<Rc<Pic>>,
+    /// The pixels of that, and how many of the strokes are on them.
+    drawn: Option<(Px, usize)>,
     strokes: Vec<Stroke>,
     drawing: Option<Stroke>,
     tool: usize,
@@ -194,6 +196,7 @@ impl App {
             to: (0.0, 0.0),
             cut: None,
             shown: None,
+            drawn: None,
             strokes: vec![],
             drawing: None,
             tool: 2,
@@ -275,14 +278,14 @@ impl App {
                 }
                 self.keep_on_top(vec![file.to_string_lossy().into_owned()], 0);
             }
-            _ => {
-                if self.os.copy_picture(&png) {
-                    self.sound(Sound::Saved);
-                    self.say_out("copy", "Snip copied", "Paste it anywhere with Ctrl + V", vec![], Act::None, 4.0);
+            _ => self.copy_png(png, |a, ok| {
+                if ok {
+                    a.sound(Sound::Saved);
+                    a.say_out("copy", "Snip copied", "Paste it anywhere with Ctrl + V", vec![], Act::None, 4.0);
                 } else {
-                    self.toasts.problem("The snip couldn't be copied.");
+                    a.toasts.problem("The snip couldn't be copied.");
                 }
-            }
+            }),
         }
     }
 }
@@ -297,12 +300,22 @@ impl Snip {
         (r((w - cw * s) / 2.0, (h - 110.0 * k - ch * s) / 2.0 + 20.0 * k, cw * s, ch * s), s)
     }
     fn redraw(&mut self, a: &mut App) {
-        let Some(c) = &self.cut else { return };
-        let mut p = Px { px: c.px.clone(), w: c.w, h: c.h };
-        for s in &self.strokes {
-            s.bake(&mut p);
+        let Some(p) = self.baked() else { return };
+        self.shown = crate::pics::bare(&a.g, p);
+    }
+    /// The cut with everything drawn on it. What was on it already stays, only new strokes are added.
+    fn baked(&mut self) -> Option<&Px> {
+        let n = self.strokes.len();
+        if self.drawn.as_ref().is_none_or(|d| d.1 > n) {
+            let c = self.cut.as_ref()?;
+            self.drawn = Some((Px { px: c.px.clone(), w: c.w, h: c.h }, 0));
         }
-        self.shown = at_once(&a.g, &p);
+        let (p, done) = self.drawn.as_mut()?;
+        for s in &self.strokes[*done..] {
+            s.bake(p);
+        }
+        *done = n;
+        Some(p)
     }
     fn choose(&mut self, a: &mut App, from: (f32, f32), to: (f32, f32)) {
         // A click without a drag means all of it.
@@ -310,6 +323,7 @@ impl Snip {
         let (w, h) = (self.screen.w as f32, self.screen.h as f32);
         let (from, to) = if small { ((0.0, 0.0), (w, h)) } else { (from, to) };
         self.cut = Some(part(&self.screen, from, to));
+        self.drawn = None;
         self.from = None;
         self.redraw(a);
         a.sound(Sound::Select);
@@ -317,23 +331,24 @@ impl Snip {
     fn done(&mut self, a: &mut App, what: u32) {
         let back = self.back;
         let note = self.note.clone();
-        let png = self.cut.as_ref().and_then(|c| {
-            let mut p = Px { px: c.px.clone(), w: c.w, h: c.h };
-            for s in &self.strokes {
-                s.bake(&mut p);
-            }
-            crate::pics::png(&p)
-        });
+        self.baked();
+        let picture = self.drawn.take().map(|d| std::sync::Arc::new(d.0));
         a.close(true);
         a.later.push((
             act(move |a| {
                 if (back || what == TRANSLATE) && what != FLOAT {
                     a.show_main();
                 }
-                match png.clone() {
-                    Some(png) if what != END => a.snip_keep(what, png, note.clone()),
-                    _ => {}
-                }
+                let (Some(p), note) = (picture.clone().filter(|_| what != END), note.clone()) else { return };
+                // (Packing a whole screen takes a moment.)
+                a.in_background(move || {
+                    let png = crate::pics::png(&p);
+                    Box::new(move |a: &mut App| {
+                        if let Some(png) = png {
+                            a.snip_keep(what, png, note);
+                        }
+                    })
+                });
             }),
             false,
         ));
@@ -353,6 +368,7 @@ impl Snip {
                 self.cut = None;
                 self.shown = None;
                 self.strokes.clear();
+                self.drawn = None;
                 a.sound(Sound::Close);
             }
             n if (n as usize) < TOOLS.len() => {

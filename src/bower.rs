@@ -333,7 +333,7 @@ pub fn paint(counts: Counts, new: Counts, w: u32, h: u32) -> Option<Px> {
         }
     }
     // Mixed, but the same each time.
-    list.sort_by_key(|x| (x.2, id(("bower", x.0 as u32, x.1 as u32))));
+    list.sort_by_key(|x| (x.2, kept_id(("bower", x.0 as u32, x.1 as u32))));
     let shown = list.len().min(260);
     let skip = list.len() - shown;
     let mut spots: Vec<(f32, f32, usize)> = (0..shown)
@@ -353,7 +353,7 @@ pub fn paint(counts: Counts, new: Counts, w: u32, h: u32) -> Option<Px> {
         if fresh {
             c.glow(x, y, 44.0, [255, 230, 150], 0.5);
         }
-        thing(&mut c, kind, x, y, 30.0 * near, (id(("bower thing", kind as u32, n as u32)) >> 16) as u32);
+        thing(&mut c, kind, x, y, 30.0 * near, (kept_id(("bower thing", kind as u32, n as u32)) >> 16) as u32);
     }
     bird(&mut c, (318.0, ground - 190.0), 270.0);
 
@@ -410,7 +410,7 @@ impl App {
                 new[i] = counts[i].saturating_sub(old[i]);
             }
         }
-        let _ = crate::base::keep_in(&self.data.join("bower.json"), &counts);
+        let _ = crate::later::keep(&self.data.join("bower.json"), counts);
         self.page(BowerPage { counts, new, picture: None, asked: (0, 0), painting: None, body: Default::default() });
     }
 }
@@ -418,9 +418,6 @@ impl App {
 impl View for BowerPage {
     fn name(&self) -> &'static str {
         "bower"
-    }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
     }
     fn state(&self) -> String {
         format!("bower {:?}, new {:?}", self.counts, self.new)

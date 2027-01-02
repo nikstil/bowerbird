@@ -139,7 +139,7 @@ fn gather(folders: Vec<PathBuf>, also: Vec<PathBuf>, cache: PathBuf, local: i64)
             let time = t.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
             let mut picture = Src::Thumb(path.clone());
             if kind_of(&path) == Some("Photoshop") {
-                let name = format!("{:x}-{time}.jpg", crate::ui::id(("psd", &path)));
+                let name = format!("{:x}-{time}.jpg", crate::ui::kept_id(("psd", &path)));
                 let file = cache.join(name);
                 if !file.exists()
                     && let Some(jpg) = psd_picture(&path)

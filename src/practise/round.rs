@@ -374,7 +374,7 @@ impl Round {
     }
     /// A picture as large as fits, whole.
     fn picture(&self, a: &mut App, p: &std::path::Path, b: R, radius: f32) -> R {
-        let src = Src::File(p.to_path_buf(), 0);
+        let src = a.pics.file(p);
         let Some(pic) = a.pics.get(&src, Size::Page) else {
             a.g.block(b.zoomed(0.6), radius, white(0.05));
             return b;
@@ -552,7 +552,7 @@ impl Round {
                 let from = cy;
                 if let Some(p) = &c.picture {
                     let s = a.m(56.0, 78.0);
-                    a.art(&Src::File(p.clone(), 0), Size::Tile, r(x, cy, s, s), 10.0 * u, (0.5, 0.5));
+                    a.art(&a.pics.file(p), Size::Tile, r(x, cy, s, s), 10.0 * u, (0.5, 0.5));
                     x += s + 14.0 * u;
                     cw -= s + 14.0 * u;
                 }
@@ -703,9 +703,6 @@ impl App {
 impl View for Round {
     fn name(&self) -> &'static str {
         "round"
-    }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
     }
     fn look(&self, _a: &App) -> Look {
         Look { dim: 0.52, ..PAGE_LOOK }

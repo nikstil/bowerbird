@@ -61,35 +61,31 @@ pub fn load(data: &Path) -> Vec<Card> {
     fs::read(folder(data).join("cards.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 fn save(data: &Path, list: &[Card]) -> std::io::Result<()> {
-    let dir = folder(data);
-    fs::create_dir_all(&dir)?;
-    let part = dir.join("cards.json.part");
-    fs::write(&part, serde_json::to_vec_pretty(list)?)?;
-    fs::rename(part, dir.join("cards.json"))
+    crate::base::put_file(&folder(data).join("cards.json"), &serde_json::to_vec_pretty(list)?)
 }
-fn is_picture(p: &str) -> bool {
+pub fn is_picture(p: &str) -> bool {
     let e = p.rsplit('.').next().unwrap_or("").to_lowercase();
     ["png", "jpg", "jpeg", "webp", "bmp", "gif", "tif", "tiff", "avif"].contains(&e.as_str())
 }
 /// Copies pictures in as new cards. Returns how many.
-fn take_in(data: &Path, list: &mut Vec<Card>, paths: &[String]) -> usize {
+/// Copies pictures in. Returns a card for each that isn't there yet.
+fn take_in(data: &Path, have: &[String], paths: &[String]) -> Vec<Card> {
     let dir = folder(data);
-    let mut n = 0;
+    let mut new: Vec<Card> = vec![];
     for p in paths.iter().filter(|p| is_picture(p)) {
         let Ok(bytes) = fs::read(p) else { continue };
         let e = p.rsplit('.').next().unwrap_or("png").to_lowercase();
-        let file = format!("{:016x}.{e}", key_of(&format!("{}\n{}", bytes.len(), crate::ui::id(("card", &bytes)))));
-        if list.iter().any(|c| c.file == file) {
+        let file = format!("{:016x}.{e}", key_of(&format!("{}\n{}", bytes.len(), crate::ui::kept_id(("card", &bytes)))));
+        if have.contains(&file) || new.iter().any(|c| c.file == file) {
             continue;
         }
         if fs::create_dir_all(&dir).and_then(|_| fs::write(dir.join(&file), &bytes)).is_err() {
             continue;
         }
         let name = Path::new(p).file_stem().map_or_else(String::new, |s| s.to_string_lossy().replace(['_', '-'], " "));
-        list.push(Card { file, work: name, ..Default::default() });
-        n += 1;
+        new.push(Card { file, work: name, ..Default::default() });
     }
-    n
+    new
 }
 
 #[derive(Default)]
@@ -102,8 +98,25 @@ fn card_key(c: &Card) -> u64 {
 }
 impl RecallPage {
     fn add(&mut self, a: &mut App, paths: &[String]) {
+        let have: Vec<String> = self.list.get_or_insert_with(|| load(&a.data)).iter().map(|c| c.file.clone()).collect();
+        let (data, paths) = (a.data.clone(), paths.to_vec());
+        if a.testing {
+            return self.added(a, take_in(&data, &have, &paths));
+        }
+        // (A folder full of photos is a lot to read.)
+        a.in_background(move || {
+            let new = take_in(&data, &have, &paths);
+            Box::new(move |a: &mut App| {
+                if a.with_view::<RecallPage, _>(|v, a| v.added(a, new.clone())).is_none() {
+                    RecallPage::default().added(a, new);
+                }
+            })
+        });
+    }
+    fn added(&mut self, a: &mut App, new: Vec<Card>) {
+        let n = new.len();
         let list = self.list.get_or_insert_with(|| load(&a.data));
-        let n = take_in(&a.data, list, paths);
+        list.extend(new);
         if n == 0 {
             a.sound(Sound::End);
             return a.toasts.with("images", "No new pictures in that.", Act::None);
@@ -222,9 +235,6 @@ impl View for RecallPage {
     fn name(&self) -> &'static str {
         "recall"
     }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
-    }
     fn state(&self) -> String {
         let l = self.list.clone().unwrap_or_default();
         format!("{} cards: {}", l.len(), l.iter().map(|c| format!("{}/{}/{}", c.work, c.by, c.cover.len())).collect::<Vec<_>>().join(" | "))
@@ -302,13 +312,16 @@ impl View for RecallPage {
             let b = r(edge + (i % across) as f32 * (cw + gap), y + top - at, cw, ch);
             let key = card_key(c);
             self.body.at(key, top, top + ch + text);
+            if i > 0 && !self.body.near(a, key, top, top + ch + text) {
+                continue;
+            }
             a.ui.put(&a.g, key, b, Act::Tell(i as u32));
             if b.bottom() + text < 0.0 || b.y > h {
                 continue;
             }
             let hot = a.ui.ease(key ^ 3, a.ui.lit(key) as u8 as f32, 0.14);
             a.card_glass(b, hot, 14.0 * u);
-            a.art(&Src::File(folder(&a.data).join(&c.file), 0), Size::Card, b.grow(-3.0 * u), 12.0 * u, (0.5, 0.5));
+            a.art(&a.pics.file(folder(&a.data).join(&c.file)), Size::Card, b.grow(-3.0 * u), 12.0 * u, (0.5, 0.5));
             a.ring(key, b, 14.0 * u);
             let name = if c.work.is_empty() { "Not named yet" } else { &c.work };
             a.g.text(name, b.x + 2.0 * u, b.bottom() + 8.0 * u, font(a.m(13.0, 18.0)).weight(600).lines(1), cw, white(0.96));
@@ -336,7 +349,8 @@ impl View for RecallPage {
 
 /// Where the picture of a card goes, and it's drawn there. None while it's still on its way.
 fn picture(a: &mut App, file: &str, room: R) -> Option<R> {
-    let pic = a.pics.get(&Src::File(folder(&a.data).join(file), 0), Size::Full)?;
+    let src = a.pics.file(folder(&a.data).join(file));
+    let pic = a.pics.get(&src, Size::Full)?;
     // (A large one is kept packed: it's there to draw with from the next frame on.)
     if !a.g.unfold(&pic) {
         a.ui.moving = true;
@@ -372,9 +386,6 @@ impl CoverPage {
 impl View for CoverPage {
     fn name(&self) -> &'static str {
         "cover"
-    }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
     }
     fn state(&self) -> String {
         format!("{} parts covered", self.card.cover.len())
@@ -571,9 +582,9 @@ mod tests {
         fs::write(&p, b"not really a picture").unwrap();
         fs::write(dir.join("words.txt"), b"no").unwrap();
         let paths = [p.to_string_lossy().into_owned(), dir.join("words.txt").to_string_lossy().into_owned()];
-        let mut list = vec![];
-        assert_eq!(take_in(&dir, &mut list, &paths), 1);
-        assert_eq!(take_in(&dir, &mut list, &paths), 0);
+        let mut list = take_in(&dir, &[], &paths);
+        assert_eq!(list.len(), 1);
+        assert!(take_in(&dir, &[list[0].file.clone()], &paths).is_empty());
         assert_eq!(list[0].work, "Red chair 1");
         save(&dir, &list).unwrap();
         assert_eq!(load(&dir), list);

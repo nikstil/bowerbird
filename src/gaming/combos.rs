@@ -1,6 +1,7 @@
 //! Combos written in numpad notation, drawn as directions and buttons. They live in a note you can edit anywhere.
 use crate::{
     app::*,
+    base::Worked,
     boxes::{Chip, Form},
     gfx::*,
     pages::*,
@@ -8,6 +9,7 @@ use crate::{
     ui::*,
     vault::stem,
 };
+use std::rc::Rc;
 
 pub const NOTE: &str = "Projects/Combos.md";
 const NEW: u32 = 1;
@@ -129,8 +131,9 @@ pub struct ComboPage {
     body: Body,
     shown: Vec<Combo>,
 }
-fn read(a: &App) -> Vec<Combo> {
-    a.v.note(NOTE).map_or_else(Vec::new, |n| combos_in(&n.text))
+fn read(a: &App) -> Rc<Vec<Combo>> {
+    thread_local!(static KNOWN: Worked<u64, Vec<Combo>> = const { Worked::new() });
+    KNOWN.with(|k| k.get(a.v.rev, || a.v.note(NOTE).map_or_else(Vec::new, |n| combos_in(&n.text))))
 }
 fn groups(all: &[Combo]) -> Vec<String> {
     let mut out: Vec<String> = vec![];
@@ -214,15 +217,16 @@ impl View for ComboPage {
         }
         if names.len() > 1 || !names[0].is_empty() {
             let l: Vec<String> = names.iter().map(|n| if n.is_empty() { "Other".into() } else { n.clone() }).collect();
-            y = crate::lore::pages::chips(a, "combo group", edge, y, wide, &l, self.group, GROUP, 3);
+            y = crate::lore::pages::many_chips(a, "combo group", edge, y, wide, &l, self.group, GROUP, 3, "Which fighter?");
         }
-        self.shown = all.into_iter().filter(|c| c.group == names[self.group]).collect();
+        self.shown = all.iter().filter(|c| c.group == names[self.group]).cloned().collect();
         self.body.follow(a, h - y);
         let at = self.body.scroll.at;
         self.body.begin(a, y);
         let mut cy = y - at;
         let size = a.m(36.0, 48.0);
-        for (i, c) in self.shown.clone().iter().enumerate() {
+        let shown = std::mem::take(&mut self.shown);
+        for (i, c) in shown.iter().enumerate() {
             // Measure first, then draw: long combos take more lines.
             let widths: Vec<f32> = c
                 .moves
@@ -251,9 +255,9 @@ impl View for ComboPage {
             let each = lines as f32 * (size * 1.5) + about + 22.0 * u;
             let card = r(edge, cy, wide, each);
             let key = id(("combo", i));
-            a.ui.row = 5 + i as u32;
+            a.ui.row = 20 + i as u32;
             a.ui.put(&a.g, key, card, Act::Tell(PRACTISE + i as u32));
-            self.body.at(key, cy - (y - at), each + 10.0 * u);
+            self.body.at(key, cy - (y - at), cy - (y - at) + each + 10.0 * u);
             if cy < h && card.bottom() > y - each {
                 a.g.block(card, 14.0 * u, white(if a.ui.lit(key) { 0.11 } else { 0.05 }));
                 if !c.about.is_empty() {
@@ -276,6 +280,7 @@ impl View for ComboPage {
             }
             cy += each + 10.0 * u;
         }
+        self.shown = shown;
         let all = cy + at - y;
         self.body.scroll.step(&mut a.ui, all + 40.0 * u - (h - y));
         self.body.end(a, &self.hints(a));

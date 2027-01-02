@@ -1,0 +1,46 @@
+name: Something is wrong
+description: It does something it shouldn't, or doesn't do something it should.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you saw, and what you expected instead. A picture helps, but look first whether it shows anything private.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can somebody else see it?
+      placeholder: |
+        1. Open Tools, then Calendar
+        2. Press the right arrow twice
+        3. …
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: In Settings > About.
+      placeholder: "3.9"
+    validations:
+      required: true
+  - type: dropdown
+    id: windows
+    attributes:
+      label: Windows
+      options: ["11", "10"]
+    validations:
+      required: true
+  - type: dropdown
+    id: with
+    attributes:
+      label: What were you using?
+      multiple: true
+      options: [Keyboard, Mouse, Touchpad, PlayStation controller, Xbox controller, Another controller, Pen]
+  - type: textarea
+    id: report
+    attributes:
+      label: Problem report
+      description: Settings > About > Report a problem copies a text about the app and this computer, without names or paths. Paste it here if you like.
+      render: text

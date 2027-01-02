@@ -400,12 +400,12 @@ impl App {
             self.roll(dy.signum() as i32);
         }
     }
-    /// The list and the row go along with the mouse. The list stops at the nearest option once you let go.
     /// Where the category you're on is, from the left.
     pub fn cat_stands(&self) -> f32 {
         let c = &self.home.cross;
         c.held.unwrap_or(c.x + c.at as f32 * self.cross_sizes().gap)
     }
+    /// The list and the row go along with the mouse. The list stops at the nearest option once you let go.
     pub fn pull_cross(&mut self, d: f32, side: bool) {
         if self.s.home_style > 0 {
             return;
@@ -583,8 +583,8 @@ impl App {
         let k = self.ui.since(opened, 0.03, 0.34);
         if k > 0.0 {
             self.draw_list(&items, pos, col, &z, less * k.min(0.5) * 2.0, glide(k), true);
-        } else {
-            self.ui.put(&self.g, tile_id(&items[self.home.at.min(items.len() - 1)].id), self.cross_place(), Act::None).first = true;
+        } else if let Some(i) = items.get(self.home.at).or(items.last()) {
+            self.ui.put(&self.g, tile_id(&i.id), self.cross_place(), Act::None).first = true;
         }
         // The categories.
         let old = self.ui.row;
@@ -677,7 +677,7 @@ impl App {
     fn draw_list(&mut self, items: &Rc<Vec<Item>>, pos: f32, col: f32, z: &Sizes, seen: f32, open: f32, live: bool) {
         let (u, w, edge) = (self.u, self.g.w, self.edge());
         let n = items.len();
-        let from = -(z.above.min((n - 1) / 2) as f32) - 0.5;
+        let from = -(z.above.min(n.saturating_sub(1) / 2) as f32) - 0.5;
         let flip = col > w * 0.62;
         let out = z.big / 2.0 + 26.0 * u;
         let room = if flip { col - out - edge } else { w - edge - col - out }.min(660.0 * u);

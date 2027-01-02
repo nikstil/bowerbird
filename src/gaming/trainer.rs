@@ -82,19 +82,12 @@ impl TrainerPage {
     }
     /// One look at the controller and keyboard.
     fn poll() -> (u8, Vec<&'static str>, bool) {
-        use windows::Win32::UI::Input::{
-            KeyboardAndMouse::GetAsyncKeyState,
-            XboxController::{XINPUT_STATE, XInputGetState},
-        };
+        use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
         let down = |k: i32| unsafe { GetAsyncKeyState(k) as u16 & 0x8000 != 0 };
         let (mut l, mut r, mut u, mut d) = (down(0x41), down(0x44), down(0x57), down(0x53));
         let mut held: Vec<&'static str> = KEYS.iter().filter(|k| down(k.0)).map(|k| k.1).collect();
         let mut back = false;
-        for i in 0..4 {
-            let mut s = XINPUT_STATE::default();
-            if unsafe { XInputGetState(i, &mut s) } != 0 {
-                continue;
-            }
+        if let Some(s) = crate::pad::first_xbox() {
             let b = s.Gamepad.wButtons.0;
             let (x, y) = (s.Gamepad.sThumbLX, s.Gamepad.sThumbLY);
             l |= b & 0x0004 != 0 || x < -16000;
@@ -106,7 +99,6 @@ impl TrainerPage {
             if s.Gamepad.bRightTrigger > 80 {
                 held.push("D");
             }
-            break;
         }
         held.dedup();
         (numpad(l, r, u, d), held, back)
@@ -161,9 +153,6 @@ impl TrainerPage {
 impl View for TrainerPage {
     fn name(&self) -> &'static str {
         "trainer"
-    }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
     }
     fn state(&self) -> String {
         let of = self.combo.as_ref().map_or(0, |c| c.moves.len());

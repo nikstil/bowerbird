@@ -148,7 +148,7 @@ impl Node {
     }
     fn read(v: Value) -> Option<Node> {
         let Value::Object(m) = v else { return None };
-        let n = |k: &str| m.get(k).and_then(Value::as_f64).unwrap_or(0.0) as f32;
+        let n = |k: &str| m.get(k).and_then(Value::as_f64).unwrap_or(0.0).clamp(-1e7, 1e7) as f32;
         let at = r(n("x"), n("y"), n("width").max(20.0), n("height").max(20.0));
         let what = match word(&m, "type").as_str() {
             "text" => What::Text(word(&m, "text")),
@@ -439,11 +439,12 @@ impl App {
             let tall = self.v.cover_of(p).is_some();
             b.nodes.push(Node::new(What::File(p.clone(), String::new()), r(0.0, 0.0, 260.0, if tall { 240.0 } else { 130.0 })));
         }
+        let place: std::collections::HashMap<&str, usize> = list.iter().enumerate().rev().map(|(i, p)| (p.as_str(), i)).collect();
+        let mut had = std::collections::HashSet::new();
         for (i, p) in list.iter().enumerate() {
             for q in self.v.links_in(p) {
-                if let Some(j) = list.iter().position(|x| x == q).filter(|j| *j != i) {
-                    let both = |e: &Edge| [(&e.from.0, &e.to.0), (&e.to.0, &e.from.0)].contains(&(&b.nodes[i].id, &b.nodes[j].id));
-                    if !b.edges.iter().any(both) {
+                if let Some(j) = place.get(q.as_str()).copied().filter(|j| *j != i) {
+                    if had.insert((i.min(j), i.max(j))) {
                         let mut e = Edge::new((b.nodes[i].id.clone(), None), (b.nodes[j].id.clone(), None));
                         e.arrows = (false, false);
                         b.edges.push(e);

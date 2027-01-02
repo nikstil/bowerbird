@@ -4,7 +4,7 @@ use crate::{
     base::Within,
     colours::{Rgb, hex, ink_on, paint_of, parse},
     gfx::*,
-    pics::{Px, at_once},
+    pics::{Px, bare},
     ui::*,
     wheel::{from_hsv, hsv},
 };
@@ -113,9 +113,6 @@ impl View for Picker {
     fn sort(&self) -> Sort {
         Sort::Box
     }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
-    }
     fn state(&self) -> String {
         format!("{} {}", self.title, hex(self.colour()))
     }
@@ -146,10 +143,10 @@ impl View for Picker {
         self.strip = r(self.square.right() + 18.0 * k, top, strip_w, side);
         let hue = self.h.round() as u16;
         if self.field.as_ref().is_none_or(|f| f.0 != hue) {
-            self.field = at_once(&a.g, &square_of(hue as f32, 200, (200.0 * side / self.square.w) as usize)).map(|p| (hue, p));
+            self.field = bare(&a.g, &square_of(hue as f32, 200, (200.0 * side / self.square.w) as usize)).map(|p| (hue, p));
         }
         if self.hues.is_none() {
-            self.hues = at_once(&a.g, &strip_of(strip_w as usize, side as usize));
+            self.hues = bare(&a.g, &strip_of(strip_w as usize, side as usize));
         }
         if let Some((_, p)) = &self.field {
             a.g.image(p, self.square, 12.0 * k, 1.0, (0.5, 0.5));

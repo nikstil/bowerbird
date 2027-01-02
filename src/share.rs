@@ -231,11 +231,12 @@ pub fn setup(args: &[String]) -> bool {
     if removing {
         if crate::win::ask_box("Remove Bowerbird from this computer?\n\nYour notes and your settings stay where they are.", true) {
             uninstall(&places);
-            delete_later(&places.exe());
             crate::win::ask_box(
                 &format!("Bowerbird is removed. Its settings are still in {}, which you can delete.", places.app.join("data").display()),
                 false,
             );
+            // Only now: the file can't go while this box holds the program open.
+            delete_later(&places.exe());
         }
     } else if crate::win::ask_box(
         &format!("Install Bowerbird {VERSION} for you?\n\nIt goes in {} with a Start menu shortcut.", places.app.display()),
@@ -263,9 +264,38 @@ pub struct Pack {
     pub look: Option<crate::looks::Style>,
     /// The look's background picture, if it's one of your own: its name and what's in it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub picture: Option<(String, Vec<u8>)>,
+    pub picture: Option<(String, Bytes)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sounds: Option<crate::studio::bench::Set>,
+}
+/// A file inside the file. It's kept as text, a third of the size that a list of numbers takes. Both can be read.
+pub struct Bytes(pub Vec<u8>);
+impl serde::Serialize for Bytes {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&crate::command::base64(&self.0))
+    }
+}
+impl<'de> serde::Deserialize<'de> for Bytes {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Bytes, D::Error> {
+        struct Either;
+        impl<'de> serde::de::Visitor<'de> for Either {
+            type Value = Bytes;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a file as text or as numbers")
+            }
+            fn visit_str<E: serde::de::Error>(self, s: &str) -> Result<Bytes, E> {
+                crate::model::unbase64(s).map(Bytes).ok_or_else(|| E::custom("damaged"))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut l: A) -> Result<Bytes, A::Error> {
+                let mut b = vec![];
+                while let Some(x) = l.next_element()? {
+                    b.push(x);
+                }
+                Ok(Bytes(b))
+            }
+        }
+        d.deserialize_any(Either)
+    }
 }
 /// A name that's only a name: nothing in it that leads to another folder.
 fn file_name(name: &str) -> String {
@@ -293,7 +323,7 @@ impl App {
             .then(|| {
                 let file = if back.is_absolute() { back.to_path_buf() } else { self.v.full(&look.back) };
                 let bytes = fs::read(&file).ok().filter(|b| b.len() < 30_000_000)?;
-                Some((file_name(&file.file_name()?.to_string_lossy()), bytes))
+                Some((file_name(&file.file_name()?.to_string_lossy()), Bytes(bytes)))
             })
             .flatten();
         // Where your picture lies is nobody else's business.
@@ -318,7 +348,7 @@ impl App {
         }
     }
     pub fn open_pack(&mut self, path: &str) {
-        let Some(pack) = fs::read(path).ok().filter(|b| b.len() < 80_000_000).and_then(|b| serde_json::from_slice::<Pack>(&b).ok()) else {
+        let Some(pack) = fs::read(path).ok().filter(|b| b.len() < 120_000_000).and_then(|b| serde_json::from_slice::<Pack>(&b).ok()) else {
             return self.toasts.problem("That file isn't a Bowerbird look, or it's damaged.");
         };
         if pack.look.is_none() && pack.sounds.is_none() {
@@ -352,7 +382,7 @@ impl App {
             if let Some((name, bytes)) = pack.picture {
                 let dir = self.data.join("shared");
                 let to = dir.join(file_name(&name));
-                if fs::create_dir_all(&dir).and_then(|_| fs::write(&to, bytes)).is_ok() {
+                if fs::create_dir_all(&dir).and_then(|_| fs::write(&to, bytes.0)).is_ok() {
                     look.back = to.to_string_lossy().into_owned();
                 }
             } else if !look.back.starts_with("paint ") {
@@ -564,6 +594,7 @@ impl App {
         let Some(dir) = self.os.choose("Which drive or folder?", true, &[], false, None).pop() else { return };
         let Ok(exe) = std::env::current_exe() else { return };
         let _ = self.s.save();
+        crate::later::settle(None);
         let data = std::path::absolute(&self.data).unwrap_or_else(|_| self.data.clone());
         let vault = notes.then(|| self.v.full(""));
         let (tell, door) = mpsc::channel();
@@ -666,7 +697,7 @@ impl View for Leaf {
         match n {
             1 => {
                 let text = a.report();
-                a.copy_text(&text, "Copied");
+                a.copy_text(&text, "the report");
             }
             2 => {
                 let text = a.report();

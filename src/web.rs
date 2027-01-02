@@ -1515,10 +1515,10 @@ impl App {
         self.web.tabs.iter().find(|t| t.n == n).map(f)
     }
 
-    /// Puts pages where they belong: on the screen, behind a picture of themselves, asleep, or away.
     pub fn web_is_open(&self) -> bool {
         !self.web.tabs.is_empty()
     }
+    /// Puts pages where they belong: on the screen, behind a picture of themselves, asleep, or away.
     pub fn tend_web(&mut self) {
         let front = self.web.front.take();
         let small = self.web.small.take().filter(|s| front.is_none_or(|f| f.0 != s.0));
@@ -1869,9 +1869,6 @@ impl View for WebPage {
     }
     fn closing(&self) -> Sound {
         Sound::Home
-    }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
     }
     fn scene(&self, _a: &App) -> Option<Src> {
         Some(self.thing.hero.clone().or(self.thing.cover.clone()).unwrap_or(self.thing.art.clone()))

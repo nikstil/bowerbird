@@ -91,6 +91,8 @@ struct Run<'x> {
     /// It runs in the real window, which draws by itself.
     live: bool,
     pause: f64,
+    /// How much time goes by from one picture to the next.
+    step: f64,
     /// The small window that's being used, instead of the big one.
     to: Option<Which>,
 }
@@ -116,6 +118,8 @@ impl Run<'_> {
         let mut seen = std::collections::HashMap::new();
         for s in &self.a.ui.spots {
             if let Some((l, r)) = seen.insert(s.id, (s.layer, s.r))
+                // (A link that goes on in the next line has two places.)
+                && !(s.mouse_only && s.layer == l && s.r.y > r.y && s.r.y - r.y < r.h * 2.5)
                 && self.twice.insert(s.id)
             {
                 self.bad += 1;
@@ -148,7 +152,7 @@ impl Run<'_> {
         let end = self.t + secs;
         let mut n = 0;
         while self.t < end {
-            self.frame(1.0 / 60.0);
+            self.frame(self.step);
             n += 1;
             if n % 30 == 0 {
                 self.a.g.catch_up();
@@ -165,7 +169,7 @@ impl Run<'_> {
         let mut calm = 0;
         let mut n = 0;
         while calm < 3 && start.elapsed().as_secs() < 12 {
-            let next = self.frame(1.0 / 60.0);
+            let next = self.frame(self.step);
             if self.a.pics.waiting > 0 || self.a.bench.waiting() || self.a.media.busy() || self.a.film.as_ref().is_some_and(|f| f.busy()) {
                 self.a.g.catch_up();
                 std::thread::sleep(std::time::Duration::from_millis(3));
@@ -179,6 +183,10 @@ impl Run<'_> {
             if n % 30 == 0 {
                 self.a.g.catch_up();
             }
+            // Without a window no web page ever finishes loading, and a tile that's being moved sways until it's put down.
+            if n > 40 && (self.a.home.moving.is_some() || self.a.top_view().is_some_and(|v| v.name() == "web")) {
+                return;
+            }
             if n > 1500 {
                 self.bad += 1;
                 println!(
@@ -190,6 +198,10 @@ impl Run<'_> {
                     self.a.media.busy(),
                     self.a.film.as_ref().is_some_and(|f| f.busy())
                 );
+                // (Counted by the app in tests: which line of the code asked for another picture.)
+                let mut l: Vec<_> = self.a.tally.iter().collect();
+                l.sort_by_key(|x| std::cmp::Reverse(*x.1));
+                println!("  {}", l.iter().take(3).map(|(w, n)| format!("{n} x {w}")).collect::<Vec<_>>().join(", "));
                 break;
             }
         }
@@ -413,17 +425,16 @@ impl Run<'_> {
             "answer" => self.a.os.answer = whole(rest),
             // from the press to the first picture of the page on the screen, and the slowest of the next ten
             "opening" => {
-                let _ = self.a.g.flush();
+                self.a.g.catch_up();
                 let s = Instant::now();
                 self.a.open_tool(rest);
                 self.frame(1.0 / 180.0);
-                let _ = self.a.g.flush();
                 let first = s.elapsed().as_secs_f64() * 1000.0;
                 let mut next: f64 = 0.0;
                 for _ in 0..10 {
+                    self.a.g.catch_up();
                     let s = Instant::now();
                     self.frame(1.0 / 180.0);
-                    let _ = self.a.g.flush();
                     next = next.max(s.elapsed().as_secs_f64() * 1000.0);
                 }
                 println!("opening {rest}: {first:.1} ms, then {next:.1} ms");
@@ -431,11 +442,32 @@ impl Run<'_> {
             // the way the real app opens it, with the painting done on the side; then time goes by until it's there
             "painted" => {
                 self.a.testing = false;
+                self.a.g.catch_up();
+                #[cfg(feature = "measure")]
+                let probe = std::env::var_os("BB_SAMPLE").map(|_| crate::sampler::Sampler::start());
                 let at = Instant::now();
                 self.a.open_tool(rest);
+                let opened = at.elapsed().as_secs_f64() * 1000.0;
                 self.frame(1.0 / 180.0);
-                let _ = self.a.g.flush();
-                println!("painted {rest}: page after {:.1} ms", at.elapsed().as_secs_f64() * 1000.0);
+                let first = at.elapsed().as_secs_f64() * 1000.0;
+                let mut next = (0.0f64, 0);
+                for i in 0..8 {
+                    self.a.g.catch_up();
+                    let at = Instant::now();
+                    self.frame(1.0 / 180.0);
+                    let t = at.elapsed().as_secs_f64() * 1000.0;
+                    if t > next.0 {
+                        next = (t, i + 2);
+                    }
+                }
+                println!(
+                    "painted {rest}: page after {first:.1} ms, then {:.1} ms (opening {opened:.1}, the slow one is number {})",
+                    next.0, next.1
+                );
+                #[cfg(feature = "measure")]
+                if let Some(p) = probe {
+                    p.end();
+                }
                 for _ in 0..60 {
                     std::thread::sleep(std::time::Duration::from_millis(16));
                     self.frame(1.0 / 60.0);
@@ -560,7 +592,10 @@ impl Run<'_> {
                 fs::rename(r.with_extension("away"), &r).unwrap();
                 self.a.event(Event::Files);
             }
+            // How much time goes by between two pictures: 0.1 is a computer that can hardly keep up.
+            "step" => self.step = rest.parse().unwrap_or(1.0 / 60.0),
             "calm" => self.a.ui.calm = rest == "on",
+            "fine" => self.a.ui.fine = rest == "on",
             // Only the first time, not when it has started itself again.
             "break" => {
                 if !std::env::args().any(|a| a == "--after") {
@@ -895,6 +930,36 @@ impl Run<'_> {
                 println!("  first {first:.1} ms, then worst {:.1} ms at frame {at}", all[at]);
                 all.sort_by(|a, b| a.total_cmp(b));
                 println!("speed {rest}: middle {:.2} ms, worst {:.2} ms, {} frames", all[n / 2], all[n - 1], n);
+            }
+            #[cfg(feature = "measure")]
+            "prims" => self.a.g.prims(),
+            // What a picture costs in work, not in time: millions of cycles of this thread, and of the whole program.
+            "cost" => {
+                let n = nums[0] as usize;
+                let _ = self.a.g.flush();
+                let mut each: Vec<f64> = vec![];
+                #[cfg(any(debug_assertions, feature = "measure"))]
+                let probe = std::env::var_os("BB_SAMPLE").map(|_| crate::sampler::Sampler::start());
+                let all = spent();
+                for _ in 0..n {
+                    // (The chip is done with the one before, so nobody waits for it in here.)
+                    self.a.g.catch_up();
+                    let was = my_cycles().1;
+                    self.frame(1.0 / 180.0);
+                    each.push((my_cycles().1 - was) as f64 / 1e6);
+                }
+                let all = (spent() - all) / 1e6 / n as f64;
+                #[cfg(any(debug_assertions, feature = "measure"))]
+                if let Some(p) = probe {
+                    p.end();
+                }
+                let (first, most) = (each[0], each[1..].iter().copied().fold(0.0, f64::max));
+                each.sort_by(f64::total_cmp);
+                println!(
+                    "cost {rest}: least {:.2}, middle {:.2}, first {first:.1}, most {most:.1}, whole program {all:.2}",
+                    each[0],
+                    each[n / 2]
+                );
             }
             "press" => {
                 let s = Instant::now();
@@ -1411,6 +1476,7 @@ fn moment(s: &str) -> i64 {
     days_from(n[0], n[1], n[2]) * DAY + n.get(3).unwrap_or(&12) * 3600 + n.get(4).unwrap_or(&0) * 60
 }
 pub fn run(vault: &Path, data: &Path, w: u32, h: u32, steps: &str, look: bool) -> i32 {
+    crate::later::at_once();
     // A test that begins with "time" also starts at that time.
     if let Some(l) = fs::read_to_string(steps).unwrap_or_default().lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with('#'))
         && let Some(t) = l.strip_prefix("time ")
@@ -1421,7 +1487,9 @@ pub fn run(vault: &Path, data: &Path, w: u32, h: u32, steps: &str, look: bool) -
         let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
     }
     crate::world::seed(7);
-    let mut g = Gfx::new(Awake::wake(None, false).unwrap()).unwrap();
+    // BB_CHIP=strong: on the faster chip, which leaves the one that shows the desktop alone.
+    let strong = std::env::var("BB_CHIP").is_ok_and(|c| c == "strong");
+    let mut g = Gfx::new(Awake::wake(None, strong).unwrap()).unwrap();
     g.log = true;
     g.off_screen(w, h).unwrap();
     let mut s = Store::load(data);
@@ -1433,7 +1501,8 @@ pub fn run(vault: &Path, data: &Path, w: u32, h: u32, steps: &str, look: bool) -
     let mut audio = Audio::new(false);
     (audio.on, audio.volume) = (s.sound, s.volume);
     let mut a = App::new(g, v, s, audio, data, || {}, Os::default(), true);
-    let mut r = Run { twice: Default::default(), a: &mut a, t: 0.0, w, h, bad: 0, line: 0, live: false, pause: 0.0, to: None };
+    let mut r =
+        Run { twice: Default::default(), a: &mut a, t: 0.0, w, h, bad: 0, line: 0, live: false, pause: 0.0, step: 1.0 / 60.0, to: None };
     if look {
         let s = Instant::now();
         let f = things::look();
@@ -1694,7 +1763,8 @@ impl Script {
                 return false;
             }
             let (w, h) = (a.g.w as u32, a.g.h as u32);
-            let mut r = Run { twice: Default::default(), a, t, w, h, bad: 0, line: n, live: true, pause: 0.0, to: self.to };
+            let mut r =
+                Run { twice: Default::default(), a, t, w, h, bad: 0, line: n, live: true, pause: 0.0, step: 1.0 / 60.0, to: self.to };
             r.step(&l);
             self.to = r.to;
             self.bad += r.bad;
@@ -1842,7 +1912,6 @@ fn by_thread(was: &std::collections::HashMap<u32, u64>, ticks: f64) {
         println!("    {share:6.2} %  {name}{}", if *n > 1 { format!(" ({n} threads)") } else { String::new() });
     }
 }
-/// Memory only this program uses, the same number as in the Task Manager, and that of the web page's own programs.
 /// The largest pieces of memory, and how much of each is really in use.
 #[cfg(debug_assertions)]
 fn blocks(label: &str) {
@@ -1884,6 +1953,7 @@ fn blocks(label: &str) {
         }
     }
 }
+/// Memory only this program uses, the same number as in the Task Manager, and that of the web page's own programs.
 fn memory() -> (u64, u64, usize) {
     let me = std::process::id();
     let ask = "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId) $($_.ParentProcessId) $($_.Name)\" }; 'private'; \

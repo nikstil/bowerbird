@@ -3,8 +3,15 @@ use super::{
     psd::{Psd, Sort},
     *,
 };
-use crate::{app::*, gfx::*, mockup::Art, pages::*, ui::*};
-use std::{rc::Rc, sync::mpsc};
+use crate::{app::*, base::by_rows, gfx::*, mockup::Art, pages::*, ui::*};
+use std::{
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
+};
 
 const CHOOSE: u32 = 1;
 const VERSIONS: u32 = 2;
@@ -13,35 +20,108 @@ const WHOLE: u32 = 4;
 const ROW: u32 = 100;
 const PSDS: (&str, &str) = ("Photoshop files", "*.psd;*.psb");
 
-/// A copy that fits in this.
-fn shrunk(a: &Art, room: u32) -> Art {
-    let k = (a.w.max(a.h) as f32 / room as f32).max(1.0);
-    let (w, h) = (((a.w as f32 / k) as u32).max(1), ((a.h as f32 / k) as u32).max(1));
-    let mut px = Vec::with_capacity((w * h * 4) as usize);
-    for y in 0..h {
-        let sy = ((y as f32 * k) as u32).min(a.h - 1);
-        for x in 0..w {
-            let sx = ((x as f32 * k) as u32).min(a.w - 1);
-            px.extend_from_slice(&a.px[((sy * a.w + sx) * 4) as usize..][..4]);
-        }
+/// The picture, small enough to fit in this. Each point is the average of those it stands for, so thin lines don't break up.
+fn shrunk(a: Art, room: u32) -> Art {
+    if a.w.max(a.h) <= room {
+        return a;
     }
+    let k = a.w.max(a.h) as f32 / room as f32;
+    let (w, h) = (((a.w as f32 / k) as u32).max(1), ((a.h as f32 / k) as u32).max(1));
+    let (full, high) = (a.w as usize, a.h as usize);
+    // From where to where the small point n reaches.
+    let span = |n: usize, small: u32, all: usize| {
+        let from = (n * all / small as usize).min(all - 1);
+        from..((n + 1) * all / small as usize).clamp(from + 1, all)
+    };
+    let mut px = vec![0; (w * h * 4) as usize];
+    by_rows(&mut px, w as usize * 4, |y, row| {
+        let down = span(y, h, high);
+        for (x, to) in row.chunks_exact_mut(4).enumerate() {
+            let across = span(x, w, full);
+            let (mut sum, mut seen) = ([0u64; 3], 0u64);
+            for sy in down.clone() {
+                for p in a.px[(sy * full + across.start) * 4..(sy * full + across.end) * 4].chunks_exact(4) {
+                    let s = p[3] as u64;
+                    seen += s;
+                    for c in 0..3 {
+                        sum[c] += p[c] as u64 * s;
+                    }
+                }
+            }
+            if seen > 0 {
+                for c in 0..3 {
+                    to[c] = ((sum[c] + seen / 2) / seen) as u8;
+                }
+                to[3] = (seen / (down.len() * across.len()) as u64) as u8;
+            }
+        }
+    });
     Art { w, h, px }
+}
+#[cfg(test)]
+#[test]
+fn a_smaller_picture_is_an_average() {
+    let of = |two: [[u8; 4]; 2]| Art { w: 200, h: 200, px: (0..40_000).flat_map(|i| two[i % 2]).collect() };
+    // Stripes one point wide become grey instead of all black or all white.
+    let s = shrunk(of([[255, 255, 255, 255], [0, 0, 0, 255]]), 100);
+    assert_eq!((s.w, s.h, s.px.len()), (100, 100, 40_000));
+    assert!(s.px.chunks_exact(4).all(|p| p[0].abs_diff(127) <= 1 && p[3] == 255));
+    // What can't be seen doesn't darken what can.
+    assert_eq!(&shrunk(of([[200, 10, 10, 255], [0, 0, 0, 0]]), 100).px[..4], [200, 10, 10, 127]);
+    // A picture that fits stays as it is.
+    assert_eq!(shrunk(of([[1, 2, 3, 4], [5, 6, 7, 8]]), 300).w, 200);
+}
+/// Every layer small, made on the side, two at a time. It stops when nobody waits for them any more.
+fn small_layers(a: &App, p: Arc<Psd>) -> mpsc::Receiver<(usize, Art)> {
+    let (send, got) = mpsc::channel();
+    let work = move |wake: &(dyn Fn() + Sync)| {
+        let next = AtomicUsize::new(0);
+        let some = |send: mpsc::Sender<(usize, Art)>| {
+            loop {
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                let Some(l) = p.layers.get(i) else { return };
+                if l.sort == Sort::Layer
+                    && let Some(art) = p.points(l)
+                {
+                    if send.send((i, shrunk(art, 96))).is_err() {
+                        return;
+                    }
+                    wake();
+                }
+            }
+        };
+        std::thread::scope(|s| {
+            for _ in 0..2 {
+                let (send, some) = (send.clone(), &some);
+                s.spawn(move || some(send));
+            }
+        });
+    };
+    if a.testing {
+        work(&|| {});
+    } else {
+        let wake = a.wake.clone();
+        std::thread::spawn(move || work(&*wake));
+    }
+    got
 }
 
 /// What a side thread sends back.
 enum Got {
-    Read(Box<Psd>, Option<Art>, Vec<Option<Art>>),
+    Read(Arc<Psd>, Option<Art>),
     Shown(usize, Art),
-    /// Every picture saved: where they are, ready to be written into the notes.
-    Made(Vec<(String, Vec<u8>)>),
+    /// The pictures are in the notes' files: where, and what went wrong.
+    Made(Vec<String>, Option<String>),
     Failed(String),
 }
 
 pub struct PsdPage {
     file: Option<String>,
-    psd: Option<std::sync::Arc<Psd>>,
+    psd: Option<Arc<Psd>>,
     flat: Option<Rc<Pic>>,
     thumbs: Vec<Option<Rc<Pic>>>,
+    /// Where the small pictures of the layers come from, one by one.
+    coming: Option<mpsc::Receiver<(usize, Art)>>,
     /// The layer shown on its own, and its picture.
     alone: Option<(usize, Option<Rc<Pic>>)>,
     working: Option<mpsc::Receiver<Got>>,
@@ -50,7 +130,17 @@ pub struct PsdPage {
 }
 impl Default for PsdPage {
     fn default() -> PsdPage {
-        PsdPage { file: None, psd: None, flat: None, thumbs: vec![], alone: None, working: None, saying: "", body: Default::default() }
+        PsdPage {
+            file: None,
+            psd: None,
+            flat: None,
+            thumbs: vec![],
+            coming: None,
+            alone: None,
+            working: None,
+            saying: "",
+            body: Default::default(),
+        }
     }
 }
 fn read(path: &str) -> Got {
@@ -60,9 +150,8 @@ fn read(path: &str) -> Got {
     };
     match Psd::open(data) {
         Ok(p) => {
-            let flat = p.flat().map(|a| shrunk(&a, 1400));
-            let thumbs = p.layers.iter().map(|l| (l.sort == Sort::Layer).then(|| p.points(l).map(|a| shrunk(&a, 96))).flatten()).collect();
-            Got::Read(Box::new(p), flat, thumbs)
+            let flat = p.flat().map(|a| shrunk(a, 1400));
+            Got::Read(Arc::new(p), flat)
         }
         Err(e) => Got::Failed(e.into()),
     }
@@ -80,7 +169,7 @@ fn wanted(p: &Psd, every: bool) -> Vec<usize> {
 impl PsdPage {
     fn load(&mut self, a: &mut App, path: &str) {
         self.file = Some(path.to_string());
-        (self.psd, self.flat, self.alone) = (None, None, None);
+        (self.psd, self.flat, self.alone, self.coming) = (None, None, None, None);
         self.thumbs.clear();
         self.saying = "Reading it…";
         let path = path.to_string();
@@ -100,31 +189,30 @@ impl PsdPage {
         self.working = Some(got);
     }
     fn take(&mut self, a: &mut App) {
+        while let Some((i, art)) = self.coming.as_ref().and_then(|r| r.try_recv().ok()) {
+            self.thumbs[i] = shown(a, &art);
+        }
         let Some(got) = self.working.as_ref().and_then(|r| r.try_recv().ok()) else { return };
         self.working = None;
         self.saying = "";
         match got {
-            Got::Read(p, flat, thumbs) => {
-                self.flat = flat.and_then(|f| at_once(&a.g, &pixels_of(&f)));
-                self.thumbs = thumbs.into_iter().map(|t| t.and_then(|t| at_once(&a.g, &pixels_of(&t)))).collect();
-                self.psd = Some((*p).into());
+            Got::Read(p, flat) => {
+                self.flat = flat.and_then(|f| shown(a, &f));
+                self.thumbs = vec![None; p.layers.len()];
+                self.coming = Some(small_layers(a, p.clone()));
+                self.psd = Some(p);
                 self.body = Default::default();
             }
-            Got::Shown(i, art) => self.alone = Some((i, at_once(&a.g, &pixels_of(&art)))),
-            Got::Made(files) => {
-                let mut kept_ = 0;
-                let mut last = String::new();
-                for (name, bytes) in &files {
-                    if let Some(p) = save_bytes(a, "From PSD", name, "png", bytes) {
-                        kept_ += 1;
-                        last = p;
-                    }
+            Got::Shown(i, art) => self.alone = Some((i, shown(a, &art))),
+            Got::Made(paths, wrong) => {
+                a.v.refresh();
+                if let Some(e) = wrong {
+                    a.toasts.problem(format!("Not all could be saved: {e}"));
                 }
-                if kept_ > 0 {
+                if !paths.is_empty() {
                     a.sound(crate::sounds::Sound::Saved);
                     a.s.add("paint kept");
-                    let folder = last.rsplit_once('/').map_or("Files/From PSD", |x| x.0);
-                    a.toasts.plain(format!("{kept_} pictures kept in your notes: {folder}"));
+                    a.toasts.plain(format!("{} kept in your notes: Files/From PSD", crate::base::amount(paths.len(), "picture")));
                 }
             }
             Got::Failed(e) => a.toasts.problem(e),
@@ -136,13 +224,16 @@ impl PsdPage {
             return;
         }
         self.saying = "Making the pictures…";
-        let base = name_of(&f);
+        let (base, root) = (name_of(&f), a.v.root.clone());
         self.on_the_side(a, move || {
-            let files = wanted(&p, every)
-                .into_iter()
-                .filter_map(|i| png(&pixels_of(&p.alone(i))).map(|b| (format!("{base} - {}", p.layers[i].name), b)))
-                .collect();
-            Got::Made(files)
+            // One after the other, as two hundred large layers don't fit into memory together.
+            let (mut paths, mut wrong) = (vec![], None);
+            for i in wanted(&p, every) {
+                let (one, e) = put_all(&root, "From PSD", vec![art_file(format!("{base} - {}", p.layers[i].name), &p.alone(i))]);
+                paths.extend(one);
+                wrong = e.or(wrong);
+            }
+            Got::Made(paths, wrong)
         });
     }
     fn show(&mut self, a: &mut App, i: usize) {
@@ -152,15 +243,12 @@ impl PsdPage {
             return;
         }
         self.saying = "Putting it together…";
-        self.on_the_side(a, move || Got::Shown(i, shrunk(&p.alone(i), 1400)));
+        self.on_the_side(a, move || Got::Shown(i, shrunk(p.alone(i), 1400)));
     }
 }
 impl View for PsdPage {
     fn name(&self) -> &'static str {
         "psd"
-    }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
     }
     fn state(&self) -> String {
         match &self.psd {

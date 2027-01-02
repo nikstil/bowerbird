@@ -101,6 +101,9 @@ impl Run<'_> {
     /// `open` are the steps that lead to the page, with ";" between them.
     pub(super) fn every(&mut self, open: &str) {
         let start = Instant::now();
+        let most = std::env::var("EVERY_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(MOST);
+        // Large steps of time, because only what stands still in the end is looked at.
+        self.step = 0.08;
         self.afresh(open);
         let home = self.a.top_view().map_or("home", |v| v.name()).to_string();
         let mut seen: HashSet<(String, String, bool)> = HashSet::new();
@@ -133,7 +136,7 @@ impl Run<'_> {
         look(self, &[], &mut seen, &mut todo);
         todo.reverse();
         while let Some(way) = todo.pop() {
-            if start.elapsed().as_secs() > MOST {
+            if start.elapsed().as_secs() > most {
                 println!("  not all of it: {} left", todo.len() + 1);
                 break;
             }
@@ -152,7 +155,11 @@ impl Run<'_> {
             let Some((x, y, l)) = there.then(|| self.reach(&w)).flatten() else { continue };
             let from = path.iter().map(|p| format!("{p} > ")).collect::<String>();
             let (a, b, c) = (self.looks(), self.deeds(), self.a.g.pixels().unwrap_or_default());
+            let bad = self.bad;
             self.press_it(&w, x, y);
+            if self.bad > bad {
+                println!("  that was {home}: {}{l}", path.iter().map(|p| format!("{p} > ")).collect::<String>());
+            }
             n += 1;
             let what = if w.menu { "options of " } else { "" };
             if self.looks() == a && self.differs(&c) < 90 {
@@ -180,6 +187,7 @@ impl Run<'_> {
                 todo.extend(more);
             }
         }
+        self.step = 1.0 / 60.0;
         println!("  {home}: {n} pressed, {dead} dead, {:.0} s", start.elapsed().as_secs_f32());
     }
 }

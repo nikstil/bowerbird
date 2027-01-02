@@ -176,6 +176,23 @@ pub fn power(product: u16, b: &[u8]) -> Option<(u8, bool)> {
         _ => None,
     }
 }
+/// What the first controller says, for pages that ask it themselves. Asking where there is none takes long, so that's done once a second.
+pub fn first_xbox() -> Option<XINPUT_STATE> {
+    static ASKED: std::sync::Mutex<[Option<std::time::Instant>; 4]> = std::sync::Mutex::new([None; 4]);
+    let mut asked = ASKED.lock().unwrap();
+    for (i, none) in asked.iter_mut().enumerate() {
+        if none.is_some_and(|t| t.elapsed().as_millis() < 1000) {
+            continue;
+        }
+        let mut s = XINPUT_STATE::default();
+        if unsafe { XInputGetState(i as u32, &mut s) } == 0 {
+            *none = None;
+            return Some(s);
+        }
+        *none = Some(std::time::Instant::now());
+    }
+    None
+}
 fn read_xbox(g: &XINPUT_GAMEPAD) -> Now {
     let mut on = 0;
     for (bit, what) in [

@@ -23,6 +23,8 @@ pub struct Arrange {
     held: Option<f32>,
     at: f32,
     rows: Vec<R>,
+    /// Where the lines show. What's scrolled out of it doesn't feel the mouse.
+    view: R,
     /// Where each line is drawn: they glide to their places.
     glide: std::collections::HashMap<String, f32>,
     scroll: Scroll,
@@ -48,6 +50,7 @@ impl Arrange {
             held: None,
             at: 0.0,
             rows: vec![],
+            view: R::default(),
             glide: Default::default(),
             scroll: Scroll::default(),
             last: 0,
@@ -121,7 +124,8 @@ impl View for Arrange {
         }
         let at = self.scroll.step(&mut a.ui, all - vh);
         let view = r(x0 + 12.0 * k, y - 8.0 * k, w - 24.0 * k, vh + 16.0 * k);
-        a.g.clip(a.g.on_screen(view));
+        self.view = a.g.on_screen(view);
+        a.g.clip(self.view);
         a.ui.seen = Some(a.g.on_screen(view));
         self.rows.clear();
         let dt = a.ui.dt;
@@ -234,7 +238,7 @@ impl View for Arrange {
     fn mouse(&mut self, a: &mut App, m: Mouse) -> bool {
         match m {
             Mouse::Down(x, y) => {
-                let Some(i) = self.rows.iter().position(|b| b.has(x, y)) else { return false };
+                let Some(i) = self.rows.iter().position(|b| b.has(x, y)).filter(|_| self.view.has(x, y)) else { return false };
                 (self.up, self.held, self.at) = (Some(i), Some(y - self.rows[i].y), y);
                 a.ui.set(self.key_of(i));
                 true

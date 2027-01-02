@@ -43,10 +43,15 @@ impl ChangedPage {
         let mut notes: Vec<&std::sync::Arc<Note>> =
             a.v.notes.values().filter(|n| n.time.div_euclid(DAY) > today - 14 && !n.path.starts_with("Templates/")).collect();
         notes.sort_by_key(|n| std::cmp::Reverse(n.time));
+        // (What's known of a note stays true until it's changed again.)
+        let mut known: std::collections::HashMap<String, Item> = self.list.drain(..).map(|i| (i.path.clone(), i)).collect();
         self.list = notes
             .into_iter()
             .take(80)
             .map(|n| {
+                if let Some(i) = known.remove(&n.path).filter(|i| i.time == n.time) {
+                    return i;
+                }
                 let day = iso(n.time);
                 let of_day: Vec<_> = a.v.versions(&n.path).into_iter().filter(|v| v.0.starts_with(&day)).collect();
                 // The oldest one of that day is how the day began.
@@ -64,7 +69,7 @@ impl ChangedPage {
         };
         let name = stem(&it.path).to_string();
         let path = it.path.clone();
-        if a.change(&path, &format!("{name} is as it was before"), |_| Some(old)) {
+        if a.change(&path, &format!("{name} is as you left it."), |_| Some(old)) {
             a.sound(Sound::Saved);
             a.toasts.take_back();
             a.toasts.with("history", format!("{name} is as it was that morning. Ctrl+Z undoes this."), act(|a| a.undo()));
@@ -138,6 +143,9 @@ impl View for ChangedPage {
             cy += rh + 8.0 * u;
             let key = row_key(&it.path);
             self.body.at(key, b.y - y + at, b.bottom() - y + at);
+            if i > 0 && !self.body.near(a, key, b.y - y + at, b.bottom() - y + at) {
+                continue;
+            }
             let (p, q) = (it.path.clone(), it.path.clone());
             a.ui.row = 10 + i as u32;
             {

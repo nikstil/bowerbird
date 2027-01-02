@@ -1,0 +1,18 @@
+* text=auto
+*.sh text eol=lf
+tests/public/*.txt text eol=lf
+docs/*.txt text eol=lf
+*.png binary
+*.webp binary
+*.ico binary
+*.pcm binary
+*.gz binary
+
+# Made by scripts.
+src/icons.rs linguist-generated
+src/sounds.rs linguist-generated
+Cargo.lock linguist-generated
+
+# Made-up notes for the tests, not part of the program.
+tests/example/** linguist-documentation
+tests/example-more/** linguist-documentation

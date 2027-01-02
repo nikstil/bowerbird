@@ -276,9 +276,6 @@ impl View for DuelPage {
     fn name(&self) -> &'static str {
         "duel"
     }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
-    }
     fn state(&self) -> String {
         match self.tab {
             Tab::Side => format!("{} against {}", MOVEMENTS[self.two[0]].name, MOVEMENTS[self.two[1]].name),

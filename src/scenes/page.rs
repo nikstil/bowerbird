@@ -396,7 +396,8 @@ impl App {
             let was = a.s.scenes.list.clone();
             let gone = a.s.scenes.list.remove(n);
             a.s.dirty = true;
-            a.undo_with(format!("“{}” is gone.", gone.name), move |a| {
+            a.toasts.with("trash-2", format!("“{}” is gone. Ctrl+Z brings it back.", gone.name), act(|a| a.undo()));
+            a.undo_with(format!("“{}” is back.", gone.name), move |a| {
                 a.s.scenes.list = was.clone();
                 a.s.dirty = true;
                 true
@@ -408,9 +409,6 @@ impl App {
 impl View for ScenePage {
     fn name(&self) -> &'static str {
         "scenes"
-    }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
     }
     fn scene(&self, a: &App) -> Option<Src> {
         Some(a.s.scenes.list.get(self.at).map_or(Src::Paint("ribbons", "Scenes".into(), None), |s| s.src()))

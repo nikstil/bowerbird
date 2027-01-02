@@ -563,7 +563,8 @@ fn act_options(i: usize) -> Act {
             let was = a.s.styles.clone();
             let gone = a.s.styles.remove(i);
             a.s.dirty = true;
-            a.undo_with(format!("“{}” is gone.", gone.name), move |a| {
+            a.toasts.with("trash-2", format!("“{}” is gone. Ctrl+Z brings it back.", gone.name), act(|a| a.undo()));
+            a.undo_with(format!("“{}” is back.", gone.name), move |a| {
                 a.s.styles = was.clone();
                 a.s.dirty = true;
                 true
@@ -643,9 +644,6 @@ impl App {
 impl View for LookStudio {
     fn name(&self) -> &'static str {
         "looks"
-    }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
     }
     fn sort(&self) -> Sort {
         Sort::Sheet

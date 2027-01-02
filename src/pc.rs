@@ -177,6 +177,16 @@ impl Default for Pretend {
 
 /// What a program calls itself: "Blender", not "blender.exe".
 pub fn named(path: &str) -> String {
+    // (The volume page asks many times a second.)
+    static KNOWN: std::sync::Mutex<std::collections::BTreeMap<String, String>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+    if let Some(n) = KNOWN.lock().unwrap().get(path) {
+        return n.clone();
+    }
+    let n = read_name(path);
+    KNOWN.lock().unwrap().insert(path.into(), n.clone());
+    n
+}
+fn read_name(path: &str) -> String {
     let plain = || {
         let s = Path::new(path).file_stem().map_or(String::new(), |s| s.to_string_lossy().into_owned());
         crate::base::capital(&s)

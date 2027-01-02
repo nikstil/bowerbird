@@ -214,7 +214,7 @@ fn poster(art: &Art, x: f32, y: f32) -> Rgb {
         c = surface(x, y, [0.86, 0.84, 0.80], 0.03);
     }
     let frame = grow(30.0);
-    let shade: Vec<P> = frame.iter().map(|p| (p.0 + 30.0, p.1 + 42.0)).collect();
+    let shade = frame.map(|p| (p.0 + 30.0, p.1 + 42.0));
     c = scale(c, 1.0 - 0.40 * cover(outside(&shade, (x, y)), 80.0));
     c = scale(c, 1.0 - 0.22 * cover(outside(&frame, (x, y)) - 4.0, 16.0));
     let f = cover(outside(&frame, (x, y)), 1.5);
@@ -257,7 +257,7 @@ fn tote(art: &Art, x: f32, y: f32) -> Rgb {
         };
         d - 21.0
     };
-    let shade: Vec<P> = body.iter().map(|q| (q.0 + 34.0, q.1 + 30.0)).collect();
+    let shade = body.map(|q| (q.0 + 34.0, q.1 + 30.0));
     c = scale(c, 1.0 - 0.33 * cover(outside(&shade, p), 90.0));
     c = scale(c, 1.0 - 0.25 * cover(strap((x - 30.0, y - 26.0), 800.0, 190.0), 28.0));
     let weave = |x: f32, y: f32| {

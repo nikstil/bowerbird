@@ -67,9 +67,6 @@ impl View for BrushPage {
     fn name(&self) -> &'static str {
         "brushes"
     }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
-    }
     fn state(&self) -> String {
         format!("{} files, {} brushes", self.files.len(), self.brushes.len())
     }
@@ -93,7 +90,7 @@ impl View for BrushPage {
             self.working = None;
             match got {
                 Ok(list) => {
-                    self.brushes = list.into_iter().map(|(w, h, art)| (w, h, at_once(&a.g, &pixels_of(&art)))).collect();
+                    self.brushes = list.into_iter().map(|(w, h, art)| (w, h, shown(a, &art))).collect();
                     self.body = Default::default();
                 }
                 Err(e) => a.toasts.problem(e),

@@ -108,10 +108,17 @@ fn draw_card(a: &mut App, b: R, hot: f32, radius: f32) {
     let gap = sq * 0.24;
     let weeks = ((b.w - px * 2.0 + gap) / (sq + gap)).floor() as i64;
     let first = monday(today) - (weeks - 1) * 7;
-    let old = a.notes_by_day();
+    // (Once a second and at each change, not in every picture: it goes through all notes.)
+    thread_local!(static FULL: Worked<(u64, i64, i64), Vec<f32>> = const { Worked::new() });
+    let full = FULL.with(|f| {
+        f.get((a.v.rev, a.now, first), || {
+            let old = a.notes_by_day();
+            (first..=today).map(|d| a.fullness(d, Kind::All, &old)).collect()
+        })
+    });
     let c = accent(1.0);
     let c = if c == white(1.0) { rgba(130, 200, 255, 1.0) } else { c };
-    a.day_squares((b.x + px, top), sq, gap, first, today - first + 1, |d| a.fullness(d, Kind::All, &old), c);
+    a.day_squares((b.x + px, top), sq, gap, first, today - first + 1, |d| full[(d - first) as usize], c);
 }
 
 pub struct YearPage {
@@ -122,10 +129,14 @@ pub struct YearPage {
     held: Option<i64>,
     begun: bool,
     old: BTreeMap<i64, u32>,
+    /// How full each day was, and what's said about them all.
+    full: Worked<(u64, i64, i64, usize), (Vec<f32>, String)>,
+    /// The notes of the day you're on.
+    notes: Worked<(u64, i64), Vec<String>>,
 }
 impl Default for YearPage {
     fn default() -> Self {
-        YearPage { kind: Kind::All, day: 0, held: None, begun: false, old: BTreeMap::new() }
+        YearPage { kind: Kind::All, day: 0, held: None, begun: false, old: BTreeMap::new(), full: Worked::new(), notes: Worked::new() }
     }
 }
 fn day_key(day: i64) -> u64 {
@@ -189,15 +200,16 @@ impl View for YearPage {
         }
         a.ui.fallback = day_key(self.day);
         let first = self.first(today);
-        let total = |k: Kind| (first..=today).map(|d| self.count(a, d, k) as u64).sum::<u64>();
-        let about = match self.kind {
-            Kind::All => {
-                let days = (first..=today).filter(|d| a.fullness(*d, Kind::All, &self.old) > 0.0).count();
-                format!("Something happened on {}", amount(days, "day"))
-            }
-            k => self.said(a, k, total(k) as u32),
-        };
-        let mut y = a.page_head("Your year", &about, vec![]);
+        let full = self.full.get((a.v.rev, a.now, first, self.kind as usize), || {
+            let full: Vec<f32> = (first..=today).map(|d| a.fullness(d, self.kind, &self.old)).collect();
+            let about = match self.kind {
+                Kind::All => format!("Something happened on {}", amount(full.iter().filter(|k| **k > 0.0).count(), "day")),
+                k => self.said(a, k, (first..=today).map(|d| self.count(a, d, k) as u64).sum::<u64>() as u32),
+            };
+            (full, about)
+        });
+        let (full, about) = &*full;
+        let mut y = a.page_head("Your year", about, vec![]);
         a.ui.row = 3;
         let l: Vec<crate::pages::Choice> =
             KINDS_OF.iter().enumerate().map(|(i, k)| (Some(k.2), k.1.to_string(), k.0 == self.kind, Act::Tell(1 + i as u32))).collect();
@@ -233,7 +245,7 @@ impl View for YearPage {
             a.ui.row = 10 + row as u32;
             let s = a.ui.put(&a.g, key, b.grow(gap / 2.0), Act::Tell(1000 + i as u32));
             s.first = day == self.day;
-            let k = a.fullness(day, self.kind, &self.old);
+            let k = full[i as usize];
             // They light up one week after the other.
             let come = a.ui.ease_from(key ^ 5, 0.0, 1.0, 0.25 + col as f32 * 0.012);
             let fill = if k <= 0.0 { white(0.08) } else { [c[0], c[1], c[2], (0.22 + 0.78 * k) * come] };
@@ -279,13 +291,16 @@ impl View for YearPage {
             a.g.text(if day == today { "Nothing yet." } else { "Nothing that was counted." }, edge, ty, line, wide, QUIET);
         }
         // Notes from that day lead back to them.
-        let mut notes: Vec<String> =
-            a.v.notes
-                .values()
-                .filter(|n| n.time.div_euclid(DAY) == day && a.v.section_of(&n.path).is_some())
-                .map(|n| n.path.clone())
-                .collect();
-        notes.sort();
+        let notes = self.notes.get((a.v.rev, day), || {
+            let mut l: Vec<String> =
+                a.v.notes
+                    .values()
+                    .filter(|n| n.time.div_euclid(DAY) == day && a.v.section_of(&n.path).is_some())
+                    .map(|n| n.path.clone())
+                    .collect();
+            l.sort();
+            l
+        });
         let mut x = edge;
         let ny = ty + line.size * 2.4;
         a.ui.row = 30;

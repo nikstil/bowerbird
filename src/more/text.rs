@@ -71,8 +71,14 @@ fn mark(line: &str) -> (&str, &str) {
     let indent = line.len() - line.trim_start().len();
     let body = &line[indent..];
     let digits = body.chars().take_while(char::is_ascii_digit).count();
-    let n = if body.starts_with("- [") || body.starts_with("* [") {
-        body.find("] ").map_or(0, |i| i + 2)
+    // A box holds exactly one letter. "- [[Note]] thing" and "- [a](link)" are items that begin with a link.
+    let boxed = (body.starts_with("- [") || body.starts_with("* ["))
+        .then(|| body[3..].chars().next())
+        .flatten()
+        .filter(|c| body[3 + c.len_utf8()..].starts_with("] "))
+        .map(|c| 5 + c.len_utf8());
+    let n = if let Some(n) = boxed {
+        n
     } else if body.starts_with("- ") || body.starts_with("* ") || body.starts_with("+ ") {
         2
     } else if digits > 0 && body[digits..].starts_with(". ") {
@@ -81,6 +87,25 @@ fn mark(line: &str) -> (&str, &str) {
         0
     };
     line.split_at(indent + n)
+}
+/// Each line with those below it that are further in. They belong to it, and move along with it.
+fn families(lines: Vec<&str>) -> Vec<Vec<&str>> {
+    let inwards = |l: &str| l.len() - l.trim_start().len();
+    let least = lines.iter().filter(|l| !l.trim().is_empty()).map(|l| inwards(l)).min().unwrap_or(0);
+    let mut out: Vec<Vec<&str>> = vec![];
+    for l in lines {
+        match out.last_mut() {
+            Some(p) if l.trim().is_empty() || inwards(l) > least => p.push(l),
+            _ => out.push(vec![l]),
+        }
+    }
+    out
+}
+/// The items that are still open, then those that are ticked.
+fn open_first<'a>(items: &mut Vec<&'a str>) -> Vec<&'a str> {
+    let ticked = |p: &Vec<&str>| mark(p[0]).0.to_lowercase().contains("[x]");
+    let (done, open): (Vec<_>, Vec<_>) = families(std::mem::take(items)).into_iter().partition(ticked);
+    [open.concat(), done.concat()].concat()
 }
 fn cells(line: &str) -> Vec<String> {
     line.trim().trim_matches('|').split('|').map(|c| c.trim().to_string()).collect()
@@ -122,7 +147,9 @@ pub fn run(job: Job, text: &str) -> String {
         Job::Sort => {
             let mut v: Vec<&str> = lines.clone();
             let tail = if v.last() == Some(&"") { v.pop() } else { None };
-            v.sort_by_key(|l| mark(l).1.to_lowercase());
+            let mut parts = families(v);
+            parts.sort_by_key(|p| mark(p[0]).1.to_lowercase());
+            let mut v = parts.concat();
             v.extend(tail);
             v.join("\n")
         }
@@ -145,7 +172,8 @@ pub fn run(job: Job, text: &str) -> String {
                             return format!("{indent}{rest}");
                         }
                         n += 1;
-                        format!("{indent}{n}. {rest}")
+                        // A to-do keeps its box.
+                        format!("{indent}{n}. {}{rest}", m.trim_start().strip_prefix(['-', '*']).map_or("", |b| b.trim_start()))
                     })
                     .collect(),
             )
@@ -208,22 +236,19 @@ pub fn run(job: Job, text: &str) -> String {
         ),
         Job::DoneDown => {
             // Each run of ticked and unticked items is sorted by itself, so headings stay where they are.
-            let mut out: Vec<String> = vec![];
-            let mut open: Vec<String> = vec![];
-            let mut done: Vec<String> = vec![];
+            let (mut out, mut part): (Vec<&str>, Vec<&str>) = (vec![], vec![]);
             for l in &lines {
-                let m = mark(l).0.trim_start();
-                if m.starts_with("- [") || m.starts_with("* [") {
-                    if m.contains("[x]") || m.contains("[X]") { done.push(l.to_string()) } else { open.push(l.to_string()) }
+                let item = mark(l).0.trim_start().get(1..3) == Some(" [");
+                let below = !part.is_empty() && !l.trim().is_empty() && l.starts_with([' ', '\t']);
+                if item || below {
+                    part.push(l);
                 } else {
-                    out.append(&mut open);
-                    out.append(&mut done);
-                    out.push(l.to_string());
+                    out.extend(open_first(&mut part));
+                    out.push(l);
                 }
             }
-            out.append(&mut open);
-            out.append(&mut done);
-            join(out)
+            out.extend(open_first(&mut part));
+            join(out.into_iter().map(String::from).collect())
         }
     }
 }
@@ -243,6 +268,7 @@ mod tests {
         assert_eq!(run(Job::Title, "- the rise of the machine"), "- The Rise of the Machine");
         assert_eq!(run(Job::Title, "how NASA got to the moon"), "How NASA Got to the Moon");
         assert_eq!(run(Job::Sort, "- b\n- A\n- c\n"), "- A\n- b\n- c\n");
+        assert_eq!(run(Job::Sort, "- b\n  - z\n  - y\n- a\n\n- A2\n"), "- a\n\n- A2\n- b\n  - z\n  - y\n");
         assert_eq!(run(Job::Number, "a\nb"), "1. a\n2. b");
         assert_eq!(run(Job::Number, "1. a\n2. b"), "a\nb");
         assert_eq!(run(Job::Unique, "x\ny\nX\n\n\ny"), "x\ny\n\n");
@@ -254,6 +280,7 @@ mod tests {
         assert_eq!(run(Job::Quotes, "“Hi” it’s"), "\"Hi\" it's");
         assert_eq!(run(Job::Untick, "- [x] done"), "- [ ] done");
         assert_eq!(run(Job::DoneDown, "## H\n- [x] a\n- [ ] b\ntext"), "## H\n- [ ] b\n- [x] a\ntext");
+        assert_eq!(run(Job::DoneDown, "- [x] a\n  - [ ] a1\n- [ ] b\n  - [x] b1"), "- [ ] b\n  - [x] b1\n- [x] a\n  - [ ] a1");
         assert!(counted("one two three").starts_with("3 words"));
     }
 }

@@ -250,11 +250,14 @@ pub fn spread(b: &mut Board) {
             (d * a.cos(), d * a.sin())
         })
         .collect();
-    let steps = 260;
+    let steps = if n > 1000 { 120 } else { 260 };
     for step in 0..steps {
         let heat = 1.0 - step as f32 / steps as f32;
         let mut f = vec![(0.0f32, 0.0f32); n];
-        for i in 0..n {
+        if n > MANY_CARDS {
+            f = pushes(&p);
+        }
+        for i in 0..if n > MANY_CARDS { 0 } else { n } {
             for j in i + 1..n {
                 let (dx, dy) = (p[i].0 - p[j].0, (p[i].1 - p[j].1) * 1.35);
                 let d2 = (dx * dx + dy * dy).max(400.0);
@@ -295,38 +298,136 @@ pub fn spread(b: &mut Board) {
         hi = (hi.0.max(q.0), hi.1.max(q.1));
     }
     let wider = ((hi.1 - lo.1 + 200.0) * 1.75 / (hi.0 - lo.0 + 260.0)).within(1.0, 2.0);
-    for (n, (x, y)) in b.nodes.iter_mut().zip(p.into_iter().map(|(x, y)| (x * wider, y))) {
+    // Very many of them need more room than the pushing gives them.
+    let mut larger = 1.0;
+    if n > MANY_CARDS {
+        let need: f32 = b.nodes.iter().map(|n| (n.at.w + GAP * 2.0) * (n.at.h + GAP * 2.0)).sum::<f32>() * 2.4;
+        let have = (hi.0 - lo.0) * wider * (hi.1 - lo.1) * 0.78;
+        larger = (need / have.max(1.0)).sqrt().within(1.0, 6.0);
+    }
+    for (n, (x, y)) in b.nodes.iter_mut().zip(p.into_iter().map(|(x, y)| (x * wider * larger, y * larger))) {
         (n.at.x, n.at.y) = (x - n.at.w / 2.0, y - n.at.h / 2.0);
     }
     unstack(b);
 }
+/// From here on, cards far away push each other in groups, not one by one: with thousands of them that would take half a minute.
+const MANY_CARDS: usize = 300;
+/// How every card is pushed away by all others, on all cores. Those nearby count one by one, the others square by square.
+fn pushes(p: &[(f32, f32)]) -> Vec<(f32, f32)> {
+    const SIDE: f32 = 1500.0;
+    let cell = |q: &(f32, f32)| ((q.0 / SIDE).floor() as i32, (q.1 / SIDE).floor() as i32);
+    let mut cells: std::collections::BTreeMap<(i32, i32), (Vec<usize>, f32, f32)> = Default::default();
+    for (i, q) in p.iter().enumerate() {
+        let c = cells.entry(cell(q)).or_default();
+        c.0.push(i);
+        (c.1, c.2) = (c.1 + q.0, c.2 + q.1);
+    }
+    let all: Vec<((i32, i32), Vec<usize>, f32, f32)> =
+        cells.into_iter().map(|(at, (l, x, y))| (at, l.len() as f32, l, x, y)).map(|(at, n, l, x, y)| (at, l, x / n, y / n)).collect();
+    let push = |from: (f32, f32), to: (f32, f32), many: f32| {
+        let (dx, dy) = (to.0 - from.0, (to.1 - from.1) * 1.35);
+        let d2 = (dx * dx + dy * dy).max(400.0);
+        let k = 95_000.0 * many / (d2 * d2.sqrt());
+        (dx * k, dy * k)
+    };
+    let mut out = vec![(0.0f32, 0.0f32); p.len()];
+    let cores = std::thread::available_parallelism().map_or(4, |n| n.get()).min(12);
+    let part = p.len().div_ceil(cores);
+    std::thread::scope(|s| {
+        for (k, f) in out.chunks_mut(part).enumerate() {
+            let (all, push, cell) = (&all, &push, &cell);
+            s.spawn(move || {
+                for (i, f) in (k * part..).zip(f) {
+                    let here = cell(&p[i]);
+                    for (at, l, x, y) in all {
+                        if (at.0 - here.0).abs() <= 1 && (at.1 - here.1).abs() <= 1 {
+                            for j in l.iter().filter(|j| **j != i) {
+                                let w = push(p[*j], p[i], 1.0);
+                                (f.0, f.1) = (f.0 + w.0, f.1 + w.1);
+                            }
+                        } else {
+                            let w = push((*x, *y), p[i], l.len() as f32);
+                            (f.0, f.1) = (f.0 + w.0, f.1 + w.1);
+                        }
+                    }
+                    // Nothing floats away.
+                    (f.0, f.1) = (f.0 - p[i].0 * 0.012, f.1 - p[i].1 * 0.02);
+                }
+            });
+        }
+    });
+    out
+}
+/// The same for many cards: only those that share some width are compared.
+fn unstack_many(b: &mut Board) {
+    let n = b.nodes.len();
+    let mut order: Vec<usize> = (0..n).collect();
+    for _ in 0..200 {
+        let mut moved = false;
+        order.sort_by(|i, j| b.nodes[*i].at.x.total_cmp(&b.nodes[*j].at.x));
+        for a in 0..n {
+            for c in a + 1..n {
+                let (i, j) = (order[a], order[c]);
+                if b.nodes[j].at.x > b.nodes[i].at.right() + GAP * 3.0 {
+                    break;
+                }
+                moved |= part(b, i, j);
+            }
+        }
+        if !moved {
+            return;
+        }
+    }
+    put_down(b);
+}
+/// In a crowd, cards can push each other back and forth for ever. Those that still lie on another then go down until they have a place of
+/// their own.
+fn put_down(b: &mut Board) {
+    let mut order: Vec<usize> = (0..b.nodes.len()).collect();
+    order.sort_by(|i, j| b.nodes[*i].at.y.total_cmp(&b.nodes[*j].at.y));
+    for k in 1..order.len() {
+        let mut at = b.nodes[order[k]].at;
+        while let Some(on) = order[..k].iter().map(|j| b.nodes[*j].at).find(|q| at.grow(GAP / 2.0).meets(q)) {
+            at.y = on.bottom() + GAP;
+        }
+        b.nodes[order[k]].at = at;
+    }
+}
+/// Moves two cards apart if they're on top of each other.
+fn part(b: &mut Board, i: usize, j: usize) -> bool {
+    let (p, q) = (b.nodes[i].at.grow(GAP), b.nodes[j].at);
+    if !p.meets(&q) {
+        return false;
+    }
+    let (ox, oy) = ((p.w + q.w) / 2.0 - (p.cx() - q.cx()).abs(), (p.h + q.h) / 2.0 - (p.cy() - q.cy()).abs());
+    if ox < oy {
+        let d = ox / 2.0 * if p.cx() < q.cx() { 1.0 } else { -1.0 };
+        b.nodes[i].at.x -= d;
+        b.nodes[j].at.x += d;
+    } else {
+        let d = oy / 2.0 * if p.cy() < q.cy() { 1.0 } else { -1.0 };
+        b.nodes[i].at.y -= d;
+        b.nodes[j].at.y += d;
+    }
+    true
+}
 /// Moves cards apart until none lies on another.
 fn unstack(b: &mut Board) {
+    if b.nodes.len() > MANY_CARDS {
+        return unstack_many(b);
+    }
     for _ in 0..80 {
         let mut moved = false;
         for i in 0..b.nodes.len() {
             for j in i + 1..b.nodes.len() {
-                let (p, q) = (b.nodes[i].at.grow(GAP), b.nodes[j].at);
-                if !p.meets(&q) {
-                    continue;
-                }
-                moved = true;
-                let (ox, oy) = ((p.w + q.w) / 2.0 - (p.cx() - q.cx()).abs(), (p.h + q.h) / 2.0 - (p.cy() - q.cy()).abs());
-                if ox < oy {
-                    let d = ox / 2.0 * if p.cx() < q.cx() { 1.0 } else { -1.0 };
-                    b.nodes[i].at.x -= d;
-                    b.nodes[j].at.x += d;
-                } else {
-                    let d = oy / 2.0 * if p.cy() < q.cy() { 1.0 } else { -1.0 };
-                    b.nodes[i].at.y -= d;
-                    b.nodes[j].at.y += d;
-                }
+                moved |= part(b, i, j);
             }
         }
         if !moved {
-            break;
+            return;
         }
     }
+    put_down(b);
 }
 
 #[cfg(test)]
@@ -338,6 +439,26 @@ mod tests {
             (i + 1..b.nodes.len())
                 .all(|j| b.nodes[i].is_frame() || b.nodes[j].is_frame() || !b.nodes[i].at.grow(-1.0).meets(&b.nodes[j].at))
         })
+    }
+    /// Thousands of linked notes are laid out in a moment, and none is on top of another.
+    #[test]
+    fn many_cards_spread_fast() {
+        let mut b = Board::default();
+        for i in 0..3000 {
+            b.nodes
+                .push(Node::new(What::File(format!("n{i}.md"), String::new()), r(0.0, 0.0, 260.0, if i % 3 == 0 { 240.0 } else { 130.0 })));
+        }
+        for i in 1..3000usize {
+            let (a, c) = (b.nodes[i].id.clone(), b.nodes[(i * 7919) % i].id.clone());
+            b.edges.push(Edge::new((a, None), (c, None)));
+        }
+        let t = std::time::Instant::now();
+        spread(&mut b);
+        println!("3000 cards: {:.0} ms", t.elapsed().as_secs_f64() * 1000.0);
+        assert!(t.elapsed().as_secs() < 20);
+        let on_top =
+            (0..3000).flat_map(|i| (i + 1..3000).map(move |j| (i, j))).filter(|(i, j)| b.nodes[*i].at.grow(-1.0).meets(&b.nodes[*j].at));
+        assert_eq!(on_top.count(), 0);
     }
     #[test]
     fn pictures_come_in_even_rows() {

@@ -127,6 +127,8 @@ pub enum Said {
 #[derive(Default)]
 pub struct Playing {
     door: Option<(mpsc::Sender<Ask>, mpsc::Receiver<Said>)>,
+    /// Listening came to an end by itself: not before then again.
+    again: f64,
     /// What the player shows.
     pub now: Option<Heard>,
     /// Everything else that could go on.
@@ -584,13 +586,19 @@ impl App {
     pub fn playing_come(&mut self) {
         let (mut new, mut news) = (None, vec![]);
         if let Some((_, hear)) = &self.playing.door {
-            while let Ok(h) = hear.try_recv() {
-                match h {
-                    Said::Now(h) => new = Some(h),
-                    n => news.push(n),
+            loop {
+                match hear.try_recv() {
+                    Ok(Said::Now(h)) => new = Some(h),
+                    Ok(n) => news.push(n),
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        self.playing.door = None;
+                        self.playing.again = self.t + 30.0;
+                        break;
+                    }
                 }
             }
-        } else if self.t > 2.0 {
+        } else if self.t > self.playing.again.max(2.0) {
             self.playing_start();
         }
         if let Some(h) = new {

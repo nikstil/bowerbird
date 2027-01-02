@@ -237,12 +237,7 @@ fn open(p: &Path, stamp: u64) -> Option<(Vec<u8>, f32)> {
 }
 /// Writes beside it first, so a file is never half there.
 fn write(p: &Path, b: &[u8]) -> std::io::Result<()> {
-    if let Some(d) = p.parent() {
-        std::fs::create_dir_all(d)?;
-    }
-    let new = p.with_extension("new");
-    std::fs::write(&new, b)?;
-    std::fs::rename(&new, p)
+    crate::base::put_file(p, b)
 }
 
 /// A whole set in one file, also to give to somebody else. It takes your own sound files along.
@@ -283,7 +278,13 @@ pub struct Bench {
     saved: RefCell<Saved>,
 }
 /// The sets in the folder, and when the folder last changed.
-type Saved = (Option<SystemTime>, Vec<(String, PathBuf)>);
+/// The sets in the folder, when that was changed, and when it was last looked at.
+#[derive(Default)]
+struct Saved {
+    stamp: Option<SystemTime>,
+    at: Option<std::time::Instant>,
+    list: Vec<(String, PathBuf)>,
+}
 impl Bench {
     pub fn new(dir: PathBuf, read: Reader, wake: Wake) -> Bench {
         let (out, door) = mpsc::channel();
@@ -500,14 +501,21 @@ impl Bench {
     fn sets_folder(&self) -> PathBuf {
         self.dir.join("sets")
     }
-    /// The sets you saved, by name. The folder is only read again when something in it changed.
+    /// The sets you saved, by name. The folder is looked at once a second, and only read again when something in it changed.
     pub fn sets(&self) -> Vec<(String, PathBuf)> {
-        let stamp = std::fs::metadata(self.sets_folder()).and_then(|m| m.modified()).ok();
         let mut kept = self.saved.borrow_mut();
-        if kept.0 != stamp || stamp.is_none() {
-            *kept = (stamp, self.read_sets());
+        if kept.at.is_none_or(|t| t.elapsed().as_secs_f32() > 1.0) {
+            let stamp = std::fs::metadata(self.sets_folder()).and_then(|m| m.modified()).ok();
+            if kept.stamp != stamp || stamp.is_none() {
+                kept.list = self.read_sets();
+            }
+            (kept.stamp, kept.at) = (stamp, Some(std::time::Instant::now()));
         }
-        kept.1.clone()
+        kept.list.clone()
+    }
+    /// One was saved or taken away: the folder is looked at again straight away.
+    pub fn sets_changed(&self) {
+        self.saved.borrow_mut().at = None;
     }
     fn read_sets(&self) -> Vec<(String, PathBuf)> {
         let mut l: Vec<(String, PathBuf)> = std::fs::read_dir(self.sets_folder())
@@ -521,7 +529,6 @@ impl Bench {
         l.sort();
         l
     }
-    /// Saves all sounds as they are now under a name. Returns the file.
     /// The sounds as they are now, with any sound files of yours inside, so it works on another computer.
     pub fn portable(&self, name: &str) -> Set {
         let mut s = self.bundle(name);
@@ -548,6 +555,7 @@ impl Bench {
         }
         s
     }
+    /// Saves all sounds as they are now under a name. Returns the file.
     pub fn save_set(&mut self, name: &str) -> std::io::Result<PathBuf> {
         let clean: String = name.chars().filter(|c| !r#"\/:*?"<>|"#.contains(*c) && !c.is_control()).collect();
         let clean = clean.trim().trim_end_matches('.').to_string();
@@ -555,6 +563,7 @@ impl Bench {
         let s = self.portable(&clean);
         let p = self.sets_folder().join(format!("{clean}.json"));
         write(&p, &serde_json::to_vec_pretty(&s)?)?;
+        self.sets_changed();
         self.set = clean;
         self.unsaved = true;
         Ok(p)

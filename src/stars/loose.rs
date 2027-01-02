@@ -119,7 +119,7 @@ pub fn find(v: &Notes, left: &[(String, String)], most: usize) -> Vec<Loose> {
             }
             // Lowercase can be longer or shorter in a few languages; then places wouldn't fit.
             let low = line.to_lowercase();
-            if low.len() != line.len() {
+            if low.len() != line.len() || !line.is_ascii() && !low.char_indices().map(|c| c.0).eq(line.char_indices().map(|c| c.0)) {
                 continue;
             }
             let mut shut: Option<Vec<(usize, usize)>> = None;

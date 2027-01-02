@@ -838,6 +838,7 @@ impl App {
         self.save_sounds();
         let _ = self.s.save();
         let _ = self.practise.learned.save();
+        crate::later::settle(None);
         self.os.power(what);
     }
 

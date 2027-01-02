@@ -169,9 +169,6 @@ impl View for Calendar {
     fn name(&self) -> &'static str {
         "calendar"
     }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
-    }
     fn changed(&mut self, a: &mut App) {
         if self.begun {
             self.fill(a);
@@ -852,9 +849,9 @@ mod tests {
     }
     #[test]
     fn names() {
-        assert_eq!(dated("Playful Technology 2026-12-24"), Some((days_from(2026, 12, 24), "Playful Technology")));
+        assert_eq!(dated("Colour Studies 2026-12-24"), Some((days_from(2026, 12, 24), "Colour Studies")));
         assert_eq!(dated("2026-12-24"), Some((days_from(2026, 12, 24), "")));
-        assert_eq!(dated("Playful Technology"), None);
+        assert_eq!(dated("Colour Studies"), None);
         assert_eq!(dated("x 2026-02-31"), None);
         assert_eq!(dated("é"), None);
         assert_eq!(dated("Größenänderung"), None);

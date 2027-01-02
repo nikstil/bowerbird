@@ -241,11 +241,12 @@ fn values(text: &str, mut each: impl FnMut(&[String], &str, &str)) {
     }
 }
 const TOOLS: [&str; 5] = ["431960", "993090", "365670", "250820", "1905180"];
+/// Where Steam is, wherever you installed it.
+pub fn steam_root() -> Option<PathBuf> {
+    win::registry(true, "Software\\Valve\\Steam", "SteamPath").map(|p| PathBuf::from(p.replace('/', "\\"))).filter(|p| p.is_dir())
+}
 fn steam() -> Vec<Thing> {
-    win::registry(true, "Software\\Valve\\Steam", "SteamPath")
-        .map(|p| PathBuf::from(p.replace('/', "\\")))
-        .filter(|p| p.is_dir())
-        .map_or(vec![], |root| steam_in(&root))
+    steam_root().map_or(vec![], |root| steam_in(&root))
 }
 /// The games of the Steam in this folder.
 pub fn steam_in(root: &Path) -> Vec<Thing> {
@@ -534,7 +535,6 @@ pub fn blender_files(version: &str) -> Vec<PathBuf> {
     out
 }
 
-/// What kind of tile an address or a path becomes.
 /// "fonts.google.com" is Google Fonts, "www.behance.net" is Behance.
 fn site_name(s: &str) -> String {
     let p: Vec<&str> = s.split('.').collect();
@@ -556,6 +556,7 @@ fn site_name(s: &str) -> String {
         None => capital(p[at]),
     }
 }
+/// What kind of tile an address or a path becomes.
 pub fn own_of(target: &str, now: i64) -> Option<Own> {
     let t = target.trim().trim_matches('"');
     let p = Path::new(t);
@@ -1155,7 +1156,9 @@ impl App {
             true,
             Some(&start),
         );
-        if !l.is_empty() && self.add_things(&l, game) == 0 {}
+        if !l.is_empty() {
+            self.add_things(&l, game);
+        }
     }
     pub fn choose_folder(&mut self) {
         let l = self.os.choose("Choose a folder", true, &[], false, None);

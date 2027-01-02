@@ -1,5 +1,5 @@
 //! Pictures: photos, covers, icons and paintings. They're loaded or painted on other threads, so nothing ever waits for them.
-use crate::base::Within;
+use crate::base::{QuickMap, Within};
 use crate::{
     enlarge::enlarge,
     gfx::{GLOW, Gfx, Pic, upload, upload_squares},
@@ -8,11 +8,13 @@ use crate::{
     squeeze::{squeeze, unsqueeze},
 };
 use std::{
+    cell::RefCell,
     collections::HashMap,
-    path::PathBuf,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::{Arc, Condvar, Mutex, mpsc},
     thread,
+    time::Instant,
 };
 use windows::Win32::{
     Foundation::*,
@@ -23,7 +25,7 @@ use windows::Win32::{
 use windows::core::*;
 
 /// Where a picture comes from.
-#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Debug)]
 pub enum Src {
     /// A picture file, and when it was changed.
     File(PathBuf, i64),
@@ -37,6 +39,33 @@ pub enum Src {
     Aura(PathBuf, String),
     /// A picture that's only in memory, such as that of a web page.
     Shot(Shot),
+}
+/// Every picture on the screen is looked up several times while it's drawn. Paths are compared letter by letter here: the usual way takes
+/// them apart each time.
+impl PartialEq for Src {
+    fn eq(&self, o: &Src) -> bool {
+        match (self, o) {
+            (Src::File(a, s), Src::File(b, t)) => s == t && a.as_os_str() == b.as_os_str(),
+            (Src::Paint(a, n, c), Src::Paint(b, m, d)) => a == b && c == d && n == m,
+            (Src::Shell(a), Src::Shell(b)) | (Src::Thumb(a), Src::Thumb(b)) => a.as_os_str() == b.as_os_str(),
+            (Src::Aura(a, n), Src::Aura(b, m)) => a.as_os_str() == b.as_os_str() && n == m,
+            (Src::Shot(a), Src::Shot(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+impl Eq for Src {}
+impl std::hash::Hash for Src {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        std::mem::discriminant(self).hash(h);
+        match self {
+            Src::File(p, t) => (p.as_os_str(), t).hash(h),
+            Src::Paint(k, n, c) => (k, n, c).hash(h),
+            Src::Shell(p) | Src::Thumb(p) => p.as_os_str().hash(h),
+            Src::Aura(p, n) => (p.as_os_str(), n).hash(h),
+            Src::Shot(s) => s.hash(h),
+        }
+    }
 }
 #[derive(Clone, Debug)]
 pub struct Shot(pub u64, pub Arc<Vec<u8>>);
@@ -65,7 +94,43 @@ pub enum Size {
     /// Whole, with every detail there is: to zoom in on.
     Large,
 }
-type Key = (Src, Size);
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct Key(Src, Size);
+/// A picture can be looked up without making a key of one's own first.
+trait Named {
+    fn parts(&self) -> (&Src, Size);
+}
+impl Named for Key {
+    fn parts(&self) -> (&Src, Size) {
+        (&self.0, self.1)
+    }
+}
+impl Named for (&Src, Size) {
+    fn parts(&self) -> (&Src, Size) {
+        *self
+    }
+}
+impl PartialEq for dyn Named + '_ {
+    fn eq(&self, o: &Self) -> bool {
+        self.parts() == o.parts()
+    }
+}
+impl Eq for dyn Named + '_ {}
+impl std::hash::Hash for dyn Named + '_ {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        self.parts().hash(h);
+    }
+}
+impl std::hash::Hash for Key {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        self.parts().hash(h);
+    }
+}
+impl<'a> std::borrow::Borrow<dyn Named + 'a> for Key {
+    fn borrow(&self) -> &(dyn Named + 'a) {
+        self
+    }
+}
 
 struct Made {
     key: Key,
@@ -92,7 +157,7 @@ struct Kept {
 pub struct Pics {
     jobs: Arc<(Mutex<Jobs>, Condvar)>,
     done: mpsc::Receiver<Made>,
-    kept: HashMap<Key, Option<Kept>>,
+    kept: QuickMap<Key, Option<Kept>>,
     pub waiting: usize,
     pub full: (u32, u32),
     clock: u64,
@@ -100,6 +165,8 @@ pub struct Pics {
     mark: u64,
     threads: Vec<thread::JoinHandle<()>>,
     size: Arc<Mutex<(u32, u32)>>,
+    /// When pictures outside your notes were changed, and when that was asked.
+    times: RefCell<HashMap<PathBuf, (i64, Instant)>>,
 }
 
 /// Pixels: blue, green, red, how solid (already mixed in).
@@ -110,6 +177,27 @@ pub struct Px {
 }
 
 impl Pics {
+    /// A picture that isn't among your notes, with when it was changed, so a new version of it shows. The disk is asked every few seconds at
+    /// most.
+    pub fn file(&self, path: impl AsRef<Path>) -> Src {
+        let path = path.as_ref();
+        let mut all = self.times.borrow_mut();
+        if let Some((time, asked)) = all.get(path)
+            && asked.elapsed().as_secs() < 4
+        {
+            return Src::File(path.into(), *time);
+        }
+        let time = std::fs::metadata(path)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_millis() as i64);
+        if all.len() > 4000 {
+            all.clear();
+        }
+        all.insert(path.into(), (time, Instant::now()));
+        Src::File(path.into(), time)
+    }
     /// wake is called on another thread when a picture is ready. dir is where those are kept that took a while.
     pub fn new(g: &Gfx, dir: PathBuf, wake: impl Fn() + Send + Sync + 'static) -> Pics {
         let jobs = Arc::new((Mutex::new(Jobs { list: vec![], stop: false }), Condvar::new()));
@@ -174,7 +262,18 @@ impl Pics {
                     .unwrap()
             })
             .collect();
-        Pics { jobs, done, kept: HashMap::new(), waiting: 0, full: (1920, 1080), clock: 0, mark: 0, threads, size }
+        Pics {
+            jobs,
+            done,
+            kept: QuickMap::default(),
+            waiting: 0,
+            full: (1920, 1080),
+            clock: 0,
+            mark: 0,
+            threads,
+            size,
+            times: Default::default(),
+        }
     }
     /// The size of the big pictures: that of the window.
     pub fn set_full(&mut self, w: f32, h: f32) {
@@ -189,8 +288,7 @@ impl Pics {
     /// The picture, if it's ready. If not, it's on its way.
     pub fn get(&mut self, src: &Src, size: Size) -> Option<Rc<Pic>> {
         self.clock += 1;
-        let key = (src.clone(), size);
-        match self.kept.get_mut(&key) {
+        match self.kept.get_mut(&(src, size) as &dyn Named) {
             Some(Some(k)) => {
                 k.used = self.clock;
                 return k.pic.clone();
@@ -200,7 +298,7 @@ impl Pics {
                     return None;
                 }
                 let mut j = self.jobs.0.lock().unwrap();
-                if let Some(i) = j.list.iter().position(|k| *k == key) {
+                if let Some(i) = j.list.iter().position(|k| k.0 == *src && k.1 == size) {
                     let k = j.list.remove(i);
                     j.list.push(k);
                 }
@@ -208,6 +306,7 @@ impl Pics {
             } // still wanted, so do it first
             None => {}
         }
+        let key = Key(src.clone(), size);
         self.kept.insert(key.clone(), None);
         self.waiting += 1;
         self.jobs.0.lock().unwrap().list.push(key);
@@ -216,11 +315,11 @@ impl Pics {
     }
     /// Whether loading was tried and didn't work.
     pub fn has(&self, src: &Src, size: Size) -> bool {
-        matches!(self.kept.get(&(src.clone(), size)), Some(Some(_)))
+        matches!(self.kept.get(&(src, size) as &dyn Named), Some(Some(_)))
     }
     /// The picture as it is now, without asking for it.
     pub fn now(&self, src: &Src, size: Size) -> Option<Rc<Pic>> {
-        self.kept.get(&(src.clone(), size))?.as_ref()?.pic.clone()
+        self.kept.get(&(src, size) as &dyn Named)?.as_ref()?.pic.clone()
     }
     /// Nobody waits any more for pictures of this size, except for these.
     pub fn only_wait_for(&mut self, size: Size, these: &std::collections::HashSet<&Src>) {
@@ -238,7 +337,7 @@ impl Pics {
         }
     }
     pub fn failed(&self, src: &Src, size: Size) -> bool {
-        matches!(self.kept.get(&(src.clone(), size)), Some(Some(Kept { pic: None, .. })))
+        matches!(self.kept.get(&(src, size) as &dyn Named), Some(Some(Kept { pic: None, .. })))
     }
     /// Takes in what's ready. Returns whether there was anything.
     pub fn collect(&mut self, g: &Gfx) -> bool {
@@ -343,7 +442,7 @@ unsafe fn make(
     dir: &std::path::Path,
 ) -> Option<(Made, Option<Keep>)> {
     unsafe {
-        let (src, size) = key;
+        let Key(src, size) = key;
         // One that was made before is ready to use.
         let big = *size == Size::Full;
         let file = if big || *size <= Size::Card { kept::place(dir, src, *size, full) } else { None };
@@ -777,6 +876,13 @@ fn trim(p: Px) -> Px {
     Px { px, w: s, h: s }
 }
 
+/// Only the picture itself, without the soft copy and the colour that go behind pages. For what changes all the time.
+pub fn bare(g: &Gfx, p: &Px) -> Option<Rc<Pic>> {
+    unsafe {
+        let tex = upload(&g.d3d, &p.px, p.w, p.h).ok()?;
+        g.picture(&tex, None, None, [0.5; 3], 0.5).ok().map(Rc::new)
+    }
+}
 /// A picture that's needed at once and only once, such as what's behind a small window.
 pub fn at_once(g: &Gfx, p: &Px) -> Option<Rc<Pic>> {
     let (tint, bright) = tint_of(p);

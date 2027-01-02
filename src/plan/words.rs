@@ -55,14 +55,11 @@ const PARTS: [&str; 16] = [
 
 fn minutes(h: &str, m: Option<&str>, half: Option<&str>) -> Option<i32> {
     let (mut h, m) = (h.parse::<i32>().ok()?, m.map_or(0, |m| m.parse().unwrap_or(99)));
-    match half.map(str::to_lowercase).as_deref() {
-        Some(p) => {
-            if h > 12 {
-                return None;
-            }
-            h = h % 12 + if p == "pm" { 12 } else { 0 };
+    if let Some(half) = half {
+        if h > 12 {
+            return None;
         }
-        None => {}
+        h = h % 12 + if half.eq_ignore_ascii_case("pm") { 12 } else { 0 };
     }
     (h <= 24 && m < 60 && h * 60 + m <= 1440).then_some(h * 60 + m)
 }

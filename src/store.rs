@@ -26,7 +26,6 @@ pub struct Spot {
     pub heading: String,
 }
 
-/// Colours you kept.
 /// Goes up when Welcome gets new cards.
 const KNOWN: u32 = 6;
 /// Hours in which the menu is quiet.
@@ -262,9 +261,9 @@ pub struct Store {
     pub under_music: bool,
     /// Habits, sticky notes and what you did each day.
     pub daily: crate::daily::Daily,
-    /// Timers and reminders that still have to ring.
     /// How often it said that it goes on out of sight.
     pub rested: u32,
+    /// Timers and reminders that still have to ring.
     pub alarms: Vec<crate::alarms::Alarm>,
     /// Days you count down to.
     pub counts_to: Vec<CountTo>,
@@ -275,10 +274,14 @@ pub struct Store {
     pub path: PathBuf,
     #[serde(skip)]
     pub dirty: bool,
+    /// The file couldn't be read at the start, so it isn't kept as the spare.
+    #[serde(skip)]
+    broken: bool,
 }
 impl Default for Store {
     fn default() -> Self {
         Store {
+            broken: false,
             own_accent: String::new(),
             tool_row: 0,
             tool_uses: Default::default(),
@@ -408,9 +411,12 @@ impl Store {
     pub fn load(folder: &Path) -> Store {
         let path = folder.join("settings.json");
         let read = |p: &Path| fs::read(p).ok().and_then(|b| Store::read(&b));
-        let old = read(&path).or_else(|| read(&path.with_extension("bak")));
+        let own = read(&path);
+        let broken = own.is_none();
+        let old = own.or_else(|| read(&path.with_extension("bak")));
         let there = old.is_some();
         let mut s = old.unwrap_or_default();
+        s.broken = broken;
         s.path = path;
         if !there {
             (s.tour_due, s.dirty) = (true, true);
@@ -424,7 +430,6 @@ impl Store {
         }
         s
     }
-    /// Puts the cards that came later in their places. An empty row was meant to be empty.
     /// Settings from before 3.8: what you've opened so far tells which tools you use most, and the sections take their new order unless you
     /// had chosen one yourself.
     fn reorder(&mut self) {
@@ -446,6 +451,7 @@ impl Store {
         }
         self.dirty = true;
     }
+    /// Puts the cards that came later in their places. An empty row was meant to be empty.
     fn new_cards(&mut self) {
         if self.widgets.is_empty() {
             return;
@@ -588,15 +594,9 @@ impl Store {
             return Ok(());
         }
         self.focal.retain(|_, f| f.0.is_finite() && f.1.is_finite());
-        if let Some(f) = self.path.parent() {
-            fs::create_dir_all(f)?;
-        }
-        let new = self.path.with_extension("new");
-        fs::write(&new, serde_json::to_vec_pretty(self)?)?;
-        if self.path.exists() {
-            let _ = fs::copy(&self.path, self.path.with_extension("bak"));
-        }
-        fs::rename(&new, &self.path)?;
+        let (to, b, whole) = (self.path.clone(), serde_json::to_vec_pretty(self)?, !self.broken);
+        crate::later::write(&self.path, move || crate::base::put_with_spare(&to, &b, whole && crate::base::is_whole(&to)))?;
+        self.broken = false;
         self.dirty = false;
         Ok(())
     }

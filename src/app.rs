@@ -57,7 +57,11 @@ pub enum Sort {
 }
 
 /// A screen or pop-up on top of the home screen.
-pub trait View {
+/// This view, if it's of that kind.
+pub fn kind_of<V: 'static>(v: &mut dyn View) -> Option<&mut V> {
+    (v as &mut dyn std::any::Any).downcast_mut::<V>()
+}
+pub trait View: std::any::Any {
     fn name(&self) -> &'static str;
     fn sort(&self) -> Sort {
         Sort::Page
@@ -106,10 +110,6 @@ pub trait View {
         false
     }
     fn changed(&mut self, _a: &mut App) {}
-    /// For a few things that need to get at one view in particular.
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        None
-    }
     /// For tests: what it shows, in words.
     fn state(&self) -> String {
         String::new()
@@ -164,7 +164,7 @@ pub struct Pull {
     speed: f32,
 }
 /// Something you can press, whatever you're holding.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Cap {
     Open,
     Back,
@@ -303,6 +303,8 @@ pub struct App {
     pub renders: crate::blender::Shared,
     /// Work being done away from the screen, such as an export or a batch of pictures.
     pub jobs: Vec<std::sync::mpsc::Receiver<Done>>,
+    /// Large files that were copied on the side: where each came from, and where it waits.
+    pub brought: std::collections::HashMap<String, std::path::PathBuf>,
     /// What comes back when a page is closed that it had opened: that page's name, how to open it again, and the section it was in.
     pub comes_back: Option<(&'static str, fn(&mut App), String)>,
     back_now: Option<(fn(&mut App), String)>,
@@ -472,6 +474,8 @@ pub struct App {
     pub large: bool,
     /// The mouse is over text you can write in.
     pub text_under: bool,
+    /// Where there's text to write in, in the picture that's shown.
+    pub text_at: Vec<R>,
     pub web: crate::web::Web,
     pub accounts: crate::accounts::Accounts,
     pub songs: crate::song::Songs,
@@ -623,6 +627,7 @@ impl App {
             over: false,
             large: false,
             text_under: false,
+            text_at: vec![],
             web: Default::default(),
             accounts: Default::default(),
             songs: crate::song::Songs::new(testing),
@@ -630,6 +635,7 @@ impl App {
             wake,
             renders: Default::default(),
             jobs: vec![],
+            brought: Default::default(),
             listening: false,
             shared_told: false,
             sounds_were: "?".into(),
@@ -795,6 +801,10 @@ impl App {
     pub fn file_src(&self, path: &str) -> Src {
         Src::File(self.v.full(path), self.v.files.get(path).map_or(0, |f| f.time))
     }
+    /// The picture at a path, wherever it is: among your notes, or anywhere else on the computer.
+    pub fn any_src(&self, path: &str) -> Src {
+        if std::path::Path::new(path).is_absolute() { self.pics.file(path) } else { self.file_src(path) }
+    }
 
     /* ---------- Views ---------- */
 
@@ -911,8 +921,8 @@ impl App {
     }
     /// Works with the uppermost view of one kind, if there is one.
     pub fn with_view<V: 'static, T>(&mut self, f: impl FnOnce(&mut V, &mut App) -> T) -> Option<T> {
-        let i = self.views.iter_mut().rposition(|l| !l.closing && l.view.as_mut().and_then(|v| v.any()).is_some_and(|x| x.is::<V>()))?;
-        self.with(i, |v, a| v.any().and_then(|x| x.downcast_mut::<V>()).map(|v| f(v, a)))?
+        let i = self.views.iter_mut().rposition(|l| !l.closing && l.view.as_mut().is_some_and(|v| kind_of::<V>(&mut **v).is_some()))?;
+        self.with(i, |v, a| kind_of::<V>(v).map(|v| f(v, a)))?
     }
     pub fn top_view(&self) -> Option<&dyn View> {
         self.views.iter().rev().find(|l| !l.closing).and_then(|l| l.view.as_deref())
@@ -1449,6 +1459,7 @@ impl App {
         self.tend_typing();
         self.lift_tile();
         self.text_under = false;
+        self.text_at.clear();
         self.why = "";
         for mut work in std::mem::take(&mut self.busy_with) {
             if work(self) {
@@ -1594,11 +1605,11 @@ impl App {
         }
         if self.ui.moving { 0.0 } else { (self.ui.wake - t).max(0.0) }
     }
-    /// The pictures in the background, and what they look like right now.
     /// Which background is wanted, for tests.
     pub fn stage_said(&self) -> String {
         self.stage.want.as_ref().map_or(String::new(), |s| format!("{s:?}"))
     }
+    /// The pictures in the background, and what they look like right now.
     fn set_stage(&mut self) -> Scene {
         let top = self.views.iter().rposition(|l| l.view.as_ref().is_some_and(|v| v.sort() == Sort::Page));
         let own = top.and_then(|i| self.views[i].view.as_ref().unwrap().scene(self));
@@ -1780,12 +1791,12 @@ impl App {
             (0.34 / fast.max(0.1)).within(0.1, 0.25) as f64
         }
     }
-    /// Only the background moves on: everything else stays as it was drawn.
     /// The colour of the picture behind everything.
     pub fn picture_tint(&self) -> Option<[f32; 3]> {
         self.g.leans.set(true);
         self.stage.b.as_ref().map(|p| p.tint)
     }
+    /// Only the background moves on: everything else stays as it was drawn.
     pub fn drift(&mut self, t: f64) {
         self.t = t;
         let rests = self.rests(t);
@@ -1805,8 +1816,7 @@ impl App {
             *self.tally.entry("only the background".into()).or_default() += 1;
         }
     }
-    /// The dark colour that text stands on takes on some of the picture's own colour.
-    /// The dark colour behind text, as the picture there makes it.
+    /// The dark colour that text stands on: it takes on some of the picture's own colour.
     pub fn dusk(&self, a: f32) -> Colour {
         self.g.leans.set(true);
         let n = self.scene_at(self.t).night;
@@ -2126,12 +2136,14 @@ impl App {
             && !self.ui.minded
             && self.t - self.used < 20.0
             && self.ui.under(*x, *y).map_or(0, |s| s.id) == self.ui.over
+            && self.text_at.iter().any(|t| t.has(*x, *y)) == self.text_under
     }
     /// Here's text you can write in: the pointer becomes a line.
     pub fn text_here(&mut self, a: R) {
-        if self.ui.layer == self.ui.top && !self.ui.off && self.ui.mouse_in && self.g.on_screen(a).has(self.ui.mouse().0, self.ui.mouse().1)
-        {
-            self.text_under = true;
+        if self.ui.layer == self.ui.top && !self.ui.off {
+            let (at, (x, y)) = (self.g.on_screen(a), self.ui.mouse_once());
+            self.text_under |= self.ui.mouse_in && at.has(x, y);
+            self.text_at.push(at);
         }
     }
     /// A size that grows with the window but stays readable in a small one.
@@ -2192,8 +2204,7 @@ impl App {
         self.ring(key, a, h / 2.0);
         a
     }
-    /// What you can press right now, at the bottom right.
-    /// The keys at the bottom right. Returns where they begin.
+    /// What you can press right now, at the bottom right. Returns where it begins.
     pub fn draw_hints(&mut self, hints: &[(Cap, &'static str)]) -> f32 {
         if self.g.w < 760.0 * self.dpi || self.typing.up {
             return self.g.w - self.edge();
@@ -2208,20 +2219,42 @@ impl App {
         let high = size * 1.5;
         let mut x = self.g.w - self.edge();
         let y = self.g.h - 26.0 * self.u - high;
+        let (mut said, mut caps) = (Vec::with_capacity(hints.len() * 2), Vec::with_capacity(hints.len()));
         for (i, (cap, text)) in hints.iter().enumerate().rev() {
             let joined = i > 0 && hints[i - 1].1.is_empty(); // two keys that do one thing
             if !text.is_empty() {
                 let w = self.g.words(text, t, 400.0 * self.u);
                 x -= w.w;
-                self.g.say(&w, x, y + (high - w.h) / 2.0, QUIET);
+                said.push((x, y + (high - w.h) / 2.0, QUIET, w));
                 x -= self.m(8.0, 9.0);
             }
             let label = self.cap(*cap);
             let wide = if label.chars().count() == 1 { high * 1.14 } else { self.g.wide(label, t) + size * 1.1 };
             x -= wide;
-            self.draw_cap(label, r(x, y, wide, high), size);
+            caps.push((label, r(x, y, wide, high)));
             x -= if joined { self.m(8.0, 9.0) } else { self.m(22.0, 24.0) };
         }
+        // The row stays as it is most of the time, so it's drawn once and then shown as a picture. (It took a quarter of all the work
+        // while you moved through Home.)
+        let left = (x - 4.0).floor();
+        let all = r(left, (y - 4.0).floor(), (self.g.w - left).ceil(), (high + 8.0).ceil());
+        let key = id((
+            "hints",
+            hints,
+            &caps.iter().map(|c| c.0).collect::<Vec<_>>(),
+            self.g.look(&t),
+            [all.x, all.y, all.w, y, size].map(f32::to_bits),
+        ));
+        if self.g.keep_begin(key, all) {
+            for (label, b) in &caps {
+                self.draw_cap(label, *b, size);
+            }
+            for (x, y, c, w) in &said {
+                self.g.say(w, *x, *y, *c);
+            }
+            self.g.keep_end();
+        }
+        self.g.keep_show(key, all);
         x
     }
     pub fn cap(&self, c: Cap) -> &'static str {

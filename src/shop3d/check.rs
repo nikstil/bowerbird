@@ -1,14 +1,5 @@
 //! Looks inside a .blend without changing it: sizes, what makes it slow, and how few samples are enough.
-use crate::{
-    app::*,
-    blender,
-    gfx::*,
-    pages::*,
-    paintshop,
-    pics::{Size, Src},
-    sounds::Sound,
-    ui::*,
-};
+use crate::{app::*, blender, gfx::*, pages::*, paintshop, pics::Size, sounds::Sound, ui::*};
 use std::{
     io::{BufRead, BufReader},
     path::{Path, PathBuf},
@@ -351,9 +342,9 @@ impl View for CheckPage {
                 let key = id(("crop", i));
                 a.ui.row = 5 + (i / cols) as u32;
                 a.ui.put(&a.g, key, cell, Act::None);
-                self.body.at(key, cell.y - top, each);
+                self.body.at(key, cell.y - top, cell.y - top + each);
                 a.g.block(cell, 10.0 * u, night(0.4));
-                let src = Src::File(path.clone().into(), 0);
+                let src = a.pics.file(path);
                 if let Some(p) = a.pics.get(&src, Size::Page) {
                     a.g.image(&p, cell, 10.0 * u, 1.0, (0.5, 0.5));
                 }
@@ -377,7 +368,7 @@ impl View for CheckPage {
                 let key = id(("check row", i));
                 a.ui.row = 5 + i as u32;
                 a.ui.put(&a.g, key, row, Act::None);
-                self.body.at(key, cy - top, each + 4.0 * u);
+                self.body.at(key, cy - top, cy - top + each + 4.0 * u);
                 if cy > h || row.bottom() < y - each {
                     continue;
                 }

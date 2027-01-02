@@ -363,7 +363,7 @@ impl App {
         self.open(f);
     }
     /// Gives a to-do another text, or takes it out of its note.
-    pub fn rewrite_todo(&mut self, t: &Todo, new: Option<&str>) {
+    pub fn rewrite_todo(&mut self, t: &Todo, new: Option<&str>) -> bool {
         let (line, text) = (t.line, t.text.clone());
         let is = |l: &str| Note::read("x.md", 0, l.into()).tasks.first().is_some_and(|k| k.text == text);
         let new = new.map(String::from);
@@ -394,6 +394,7 @@ impl App {
             self.sound(Sound::Problem);
             self.toasts.problem("That to-do isn't there any more. The note was changed.");
         }
+        ok
     }
     /// Moves a to-do's date by some days.
     pub fn later(&mut self, t: &Todo, days: i64) {
@@ -407,8 +408,9 @@ impl App {
             if t.due.is_some_and(|d| d.timed) { format!("{} {}", said_date(to, self.now), clock(to)) } else { said_date(to, self.now) };
         let bare = without_date(&t.text, self.now);
         let new = format!("{bare}, due {when}");
-        self.rewrite_todo(t, Some(&new));
-        self.toasts.with("calendar-days", format!("Now due {}.", long_date(to)), act(|a| a.undo()));
+        if self.rewrite_todo(t, Some(&new)) {
+            self.toasts.with("calendar-days", format!("Now due {}.", long_date(to)), act(|a| a.undo()));
+        }
     }
 
     /* ---------- Writing things down ---------- */
@@ -647,7 +649,6 @@ impl App {
             })?;
             let said = format!("{} is in the Recycle Bin.", stem(&path));
             a.as_one(since, said);
-            a.learn_name(k.id, stem(&path));
             if pin.is_some() {
                 a.sound(Sound::Saved);
                 a.toasts.plain(format!("{} is on the map.", stem(&path)));
@@ -657,9 +658,6 @@ impl App {
             }
             Ok(())
         }));
-    }
-    fn learn_name(&mut self, _kind: &str, _name: &str) {
-        self.s.dirty = true;
     }
     pub fn new_project(&mut self) {
         self.new_project_with("")
@@ -776,6 +774,19 @@ impl App {
         if let Ok(r) = src.strip_prefix(&self.v.root) {
             return Some(r.to_string_lossy().replace('\\', "/"));
         } // it's in the vault already
+        // It was copied here on the side already, so it only has to change its place.
+        if let Some(part) = self.brought.remove(from) {
+            let path = self.free_in(last(&from.replace('\\', "/")), folder);
+            let full = self.v.full(&path);
+            if full.parent().is_some_and(|d| std::fs::create_dir_all(d).is_ok())
+                && (std::fs::rename(&part, &full).is_ok() || std::fs::copy(&part, &full).is_ok())
+            {
+                let _ = std::fs::remove_file(&part);
+                self.v.refresh();
+                self.done(format!("{} is in the Recycle Bin.", last(&path)), Undo::Made(path.clone()));
+                return Some(path);
+            }
+        }
         let bytes = match std::fs::read(src) {
             Ok(b) => b,
             Err(e) => {
@@ -785,7 +796,8 @@ impl App {
         };
         self.put_in(&bytes, last(&from.replace('\\', "/")), folder)
     }
-    pub fn put_in(&mut self, bytes: &[u8], name: &str, folder: &str) -> Option<String> {
+    /// A path in Files/<folder> that isn't taken yet.
+    fn free_in(&self, name: &str, folder: &str) -> String {
         let name: String = name.chars().map(|c| if "#^[]|".contains(c) { '-' } else { c }).collect();
         let (s, e) = (stem(&name).to_string(), ext(&name));
         let mut path = format!("Files/{folder}/{s}.{e}");
@@ -794,6 +806,10 @@ impl App {
             path = format!("Files/{folder}/{s} {n}.{e}");
             n += 1;
         }
+        path
+    }
+    pub fn put_in(&mut self, bytes: &[u8], name: &str, folder: &str) -> Option<String> {
+        let path = self.free_in(name, folder);
         match self.v.create(&path, bytes) {
             Ok(()) => {
                 self.done(format!("{} is in the Recycle Bin.", last(&path)), Undo::Made(path.clone()));

@@ -244,9 +244,6 @@ impl View for Answer {
     fn sort(&self) -> Sort {
         Sort::Box
     }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
-    }
     fn state(&self) -> String {
         match (self.stuck, self.parts.len()) {
             (Some(why), _) => format!("stuck: {why}"),

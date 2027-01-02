@@ -118,7 +118,7 @@ impl App {
         self.open_note(path, None);
         if let Some(i) = self.views.iter().rposition(|l| !l.closing && l.view.as_ref().is_some_and(|v| v.name() == "note")) {
             self.with(i, |v, a| {
-                if let Some(p) = v.any().and_then(|p| p.downcast_mut::<crate::note::NotePage>()) {
+                if let Some(p) = kind_of::<crate::note::NotePage>(v) {
                     p.edit(a, None);
                 }
             });
@@ -585,7 +585,9 @@ impl App {
         o.gap();
         let x = t.clone();
         o.add("file-text", &format!("Open {}", stem(&t.path)), move |a| a.open_note(&x.path, Some(x.line)));
-        o.add("trash-2", "Delete", move |a| a.rewrite_todo(&t, None));
+        o.add("trash-2", "Delete", move |a| {
+            a.rewrite_todo(&t, None);
+        });
         self.open(o);
     }
 
@@ -607,7 +609,7 @@ impl App {
         let (f, c) = (folder.to_string(), choose.clone());
         let paste = act(move |a| match a.os.paste_picture() {
             Some(b) => {
-                let name = format!("Pasted {} {}.png", iso(a.now), clock(a.now).replace(':', "."));
+                let name = format!("Pasted {}.png", crate::base::stamp(a.now));
                 if let Some(q) = a.put_in(&b, &name, &f) {
                     a.close(true);
                     a.settle();

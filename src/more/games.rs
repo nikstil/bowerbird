@@ -1,7 +1,7 @@
 //! For your games and controller: test the pad, pick what to play, keep saves safe and time a run.
 use crate::{app::*, base::*, gfx::*, pages::*, sounds::Sound, ui::*};
 use std::path::{Path, PathBuf};
-use windows::Win32::UI::Input::XboxController::{XINPUT_STATE, XINPUT_VIBRATION, XInputGetState, XInputSetState};
+use windows::Win32::UI::Input::XboxController::{XINPUT_VIBRATION, XInputSetState};
 
 const PICK: u32 = 100;
 const ACT: u32 = 1;
@@ -42,20 +42,15 @@ pub struct Pad {
     pub there: bool,
 }
 fn read_pad() -> Pad {
-    for i in 0..4 {
-        let mut s = XINPUT_STATE::default();
-        if unsafe { XInputGetState(i, &mut s) } == 0 {
-            let g = s.Gamepad;
-            let k = |v: i16| (v as f32 / 32767.0).clamp(-1.0, 1.0);
-            return Pad {
-                buttons: g.wButtons.0,
-                sticks: [(k(g.sThumbLX), k(g.sThumbLY)), (k(g.sThumbRX), k(g.sThumbRY))],
-                triggers: [g.bLeftTrigger as f32 / 255.0, g.bRightTrigger as f32 / 255.0],
-                there: true,
-            };
-        }
+    let Some(s) = crate::pad::first_xbox() else { return Pad::default() };
+    let g = s.Gamepad;
+    let k = |v: i16| (v as f32 / 32767.0).clamp(-1.0, 1.0);
+    Pad {
+        buttons: g.wButtons.0,
+        sticks: [(k(g.sThumbLX), k(g.sThumbLY)), (k(g.sThumbRX), k(g.sThumbRY))],
+        triggers: [g.bLeftTrigger as f32 / 255.0, g.bRightTrigger as f32 / 255.0],
+        there: true,
     }
-    Pad::default()
 }
 fn buzz(low: u16, high: u16) {
     for i in 0..4 {
@@ -171,6 +166,8 @@ pub struct GamesPage {
     minutes: u32,
     picked: Option<String>,
     sizes: Option<Vec<(String, u64, PathBuf)>>,
+    /// They were looked up, even if there are none.
+    sized: bool,
     buzz_until: f64,
     /// When the button that goes back was last pressed.
     back_at: f64,
@@ -190,6 +187,7 @@ impl GamesPage {
             minutes: 30,
             picked: None,
             sizes: None,
+            sized: false,
             buzz_until: 0.0,
             back_at: -9.0,
             copies: (-9.0, vec![]),
@@ -475,16 +473,24 @@ impl View for GamesPage {
             }
             "Install sizes" => {
                 if self.sizes.is_none() {
-                    let steam = if a.testing {
-                        a.data.join("steam")
+                    let steam = if a.testing { a.data.join("steam") } else { crate::things::steam_root().unwrap_or_default() };
+                    if a.testing {
+                        self.sizes = Some(installs(&steam));
                     } else {
-                        PathBuf::from(std::env::var("ProgramFiles(x86)").unwrap_or_default()).join("Steam")
-                    };
-                    self.sizes = Some(installs(&steam));
+                        self.sizes = Some(vec![]);
+                        a.in_background(move || {
+                            let l = installs(&steam);
+                            Box::new(move |a: &mut App| {
+                                a.with_view::<GamesPage, _>(|v, _| (v.sizes, v.sized) = (Some(l), true));
+                            })
+                        });
+                    }
+                    self.sized = a.testing;
                 }
                 let list = self.sizes.clone().unwrap_or_default();
                 if list.is_empty() {
-                    a.g.text("No Steam games found.", edge, y + 10.0 * u, font(a.m(15.0, 20.0)), wide, QUIET);
+                    let said = if self.sized { "No Steam games found." } else { "Looking…" };
+                    a.g.text(said, edge, y + 10.0 * u, font(a.m(15.0, 20.0)), wide, QUIET);
                 }
                 let most = list.first().map_or(1, |l| l.1).max(1);
                 self.body.follow(a, h - y);
@@ -499,7 +505,7 @@ impl View for GamesPage {
                     let key = id(("install", i));
                     a.ui.row = 10 + i as u32;
                     a.ui.put(&a.g, key, card, Act::None);
-                    self.body.at(key, cy - top, each + 6.0 * u);
+                    self.body.at(key, cy - top, cy - top + each + 6.0 * u);
                     if cy > h || card.bottom() < y - each {
                         continue;
                     }
@@ -575,7 +581,7 @@ impl View for GamesPage {
                         if Self::saves_folder(a).starts_with(&from) {
                             return a.toasts.problem("That folder holds the copies themselves. Choose the game's own save folder.");
                         }
-                        let to = Self::saves_folder(a).join(format!("{} {} {name}", iso(a.now), clock(a.now).replace(':', ".")));
+                        let to = Self::saves_folder(a).join(format!("{} {name}", stamp(a.now)));
                         a.toasts.plain("Copying…");
                         a.in_background(move || {
                             let copied = copy_tree(Path::new(&from), &to);

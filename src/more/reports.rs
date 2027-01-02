@@ -6,7 +6,7 @@ use crate::{
     pages::*,
     sounds::Sound,
     ui::*,
-    vault::{Vault, stem},
+    vault::{Vault, in_parts, stem},
     worldly,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -46,11 +46,13 @@ pub struct Row {
     /// The note it opens, or a name to look up.
     pub open: Option<String>,
     pub name: Option<String>,
+    /// It's a file, so it's shown in its folder instead of opened.
+    pub file: bool,
 }
 fn row(title: impl Into<String>, under: impl Into<String>, open: Option<&str>) -> Row {
     // Sentences picked from notes keep their marks; they aren't wanted here.
     let title = title.into().replace("**", "").replace("__", "").replace("[[", "").replace("]]", "").replace('`', "");
-    Row { title, under: under.into(), open: open.map(String::from), name: None }
+    Row { title, under: under.into(), open: open.map(String::from), name: None, file: false }
 }
 /// Numbers that look random and repeat for the same seed.
 pub struct Dice(pub u64);
@@ -129,9 +131,12 @@ pub fn names(from: &[String], seed: u64, count: usize) -> Vec<String> {
     out
 }
 /// How many single changes turn one into the other.
-pub fn apart(a: &str, b: &str) -> usize {
-    let a: Vec<char> = a.to_lowercase().chars().collect();
-    let b: Vec<char> = b.to_lowercase().chars().collect();
+#[cfg(test)]
+fn apart(a: &str, b: &str) -> usize {
+    steps(&a.to_lowercase().chars().collect::<Vec<_>>(), &b.to_lowercase().chars().collect::<Vec<_>>())
+}
+/// The same for words that are letters already, all in small ones.
+fn steps(a: &[char], b: &[char]) -> usize {
     let mut row: Vec<usize> = (0..=b.len()).collect();
     for (i, x) in a.iter().enumerate() {
         let mut last = row[0];
@@ -230,7 +235,7 @@ pub fn report(v: &Vault, which: &str, now: i64, seed: u64, focus: &str) -> Vec<R
                 .filter(|f| {
                     !f.ends_with(".md") && !f.starts_with('.') && !f.ends_with(".base") && !f.ends_with(".canvas") && !used.contains(*f)
                 })
-                .map(|f| row(f.rsplit('/').next().unwrap_or(f), f.clone(), None))
+                .map(|f| Row { file: true, ..row(f.rsplit('/').next().unwrap_or(f), f.clone(), Some(f)) })
                 .collect()
         }
         "Largest notes" => {
@@ -411,32 +416,33 @@ pub fn report(v: &Vault, which: &str, now: i64, seed: u64, focus: &str) -> Vec<R
         }
         "Mentions" => {
             let want = focus.to_lowercase();
-            notes
-                .iter()
-                .filter(|p| stem(p).to_lowercase() != want)
-                .flat_map(|p| {
-                    let text = v.note(p).map_or_else(String::new, |n| n.text.clone());
-                    sentences(&text)
-                        .into_iter()
-                        .filter(|s| s.to_lowercase().contains(&want))
-                        .map(|s| row(s, stem(p), Some(p)))
-                        .collect::<Vec<_>>()
-                })
-                .take(80)
-                .collect()
+            let mut l = in_parts(&notes, 50, |notes| {
+                (notes.iter().filter(|p| stem(p).to_lowercase() != want))
+                    .filter_map(|p| Some((p, v.note(p)?)))
+                    .flat_map(|(p, n)| {
+                        let l = sentences(&n.text).into_iter().filter(|s| s.to_lowercase().contains(&want));
+                        l.map(|s| row(s, stem(p), Some(p))).collect::<Vec<_>>()
+                    })
+                    .take(80)
+                    .collect()
+            });
+            l.truncate(80);
+            l
         }
         "Rumour of the day" | "Quest hooks" => {
-            let mut found: Vec<(String, String)> = vec![];
-            for p in world(v) {
-                let text = v.note(&p).map_or_else(String::new, |n| n.text.clone());
-                for s in sentences(&text) {
-                    let low = s.to_lowercase();
-                    let troubled = low.split(|c: char| !c.is_alphabetic()).any(|w| TROUBLE.iter().any(|t| w.starts_with(t)));
-                    if which == "Rumour of the day" || troubled {
-                        found.push((s, p.clone()));
+            let found: Vec<(String, String)> = in_parts(&world(v), 50, |l| {
+                let mut found = vec![];
+                for (p, n) in l.iter().filter_map(|p| Some((p, v.note(p)?))) {
+                    for s in sentences(&n.text) {
+                        let low = s.to_lowercase();
+                        let troubled = low.split(|c: char| !c.is_alphabetic()).any(|w| TROUBLE.iter().any(|t| w.starts_with(t)));
+                        if which == "Rumour of the day" || troubled {
+                            found.push((s, p.clone()));
+                        }
                     }
                 }
-            }
+                found
+            });
             if found.is_empty() {
                 return vec![];
             }
@@ -453,18 +459,28 @@ pub fn report(v: &Vault, which: &str, now: i64, seed: u64, focus: &str) -> Vec<R
         }
         "Two of a kind" => {
             let all: Vec<String> = world(v).into_iter().filter(|p| !v.is_index(p)).collect();
-            let mut out = vec![];
-            for (i, a) in all.iter().enumerate() {
-                for b in &all[i + 1..] {
-                    let (x, y) = (stem(a), stem(b));
-                    let d = apart(x, y);
-                    let first = |s: &str| s.trim_start_matches("The ").chars().take(4).collect::<String>().to_lowercase();
-                    if x.len() > 3 && (d <= 2 || (first(x) == first(y) && d < x.len().max(y.len()) / 2)) {
-                        out.push(row(format!("{x} and {y}"), format!("{d} letters apart"), Some(a)));
+            let first = |s: &str| s.trim_start_matches("The ").chars().take(4).collect::<String>().to_lowercase();
+            let names: Vec<(&str, Vec<char>, String)> =
+                all.iter().map(|p| stem(p)).map(|n| (n, n.to_lowercase().chars().collect(), first(n))).collect();
+            // Every name is held against every other one: a thousand of them make half a million pairs.
+            let order: Vec<usize> = (0..all.len()).collect();
+            in_parts(&order, 80, |l| {
+                let mut out = vec![];
+                for &i in l {
+                    let (x, xs, xf) = &names[i];
+                    for (y, ys, yf) in names[i + 1..].iter().filter(|_| x.len() > 3) {
+                        if xf != yf && xs.len().abs_diff(ys.len()) > 2 {
+                            continue;
+                        }
+                        let d = steps(xs, ys);
+                        if d <= 2 || (xf == yf && d < x.len().max(y.len()) / 2) {
+                            let said = if d == 0 { "The same letters".into() } else { format!("{} apart", amount(d, "letter")) };
+                            out.push(row(format!("{x} and {y}"), said, Some(&all[i])));
+                        }
                     }
                 }
-            }
-            out
+                out
+            })
         }
         _ => vec![],
     }
@@ -474,7 +490,7 @@ pub struct ReportsPage {
     seed: u64,
     focus: String,
     rows: Vec<Row>,
-    built: Option<(usize, u64, String)>,
+    built: Option<(usize, u64, String, u64)>,
     body: Body,
 }
 impl ReportsPage {
@@ -506,7 +522,7 @@ impl View for ReportsPage {
     }
     fn draw(&mut self, a: &mut App) {
         let (u, w, h, edge) = (a.u, a.g.w, a.g.h, a.edge());
-        let want = (self.on, self.seed, self.focus.clone());
+        let want = (self.on, self.seed, self.focus.clone(), a.v.rev);
         if self.built.as_ref() != Some(&want) {
             self.rows = report(&a.v, REPORTS[self.on].0, a.now, self.seed, &self.focus);
             // A list thousands long is no use to anyone, and slow to lay out.
@@ -552,9 +568,9 @@ impl View for ReportsPage {
             let each = th + uh + 18.0 * u;
             let card = r(edge, cy, wide, each);
             let key = id(("report row", i));
-            a.ui.row = 5 + i as u32;
+            a.ui.row = 20 + i as u32;
             a.ui.put(&a.g, key, card, Act::Tell(ROW + i as u32));
-            self.body.at(key, cy - (y - at), each + 6.0 * u);
+            self.body.at(key, cy - (y - at), cy - (y - at) + each + 6.0 * u);
             if cy < h && card.bottom() > y - each {
                 a.g.block(card, 10.0 * u, white(if a.ui.lit(key) { 0.12 } else { 0.05 }));
                 a.g.text(&r_.title, card.x + 16.0 * u, cy + 9.0 * u, title_font, wide - 32.0 * u, white(0.97));
@@ -591,12 +607,17 @@ impl View for ReportsPage {
                 if let Some(name) = r.name {
                     self.focus = name;
                     self.body = Default::default();
+                    a.sound(Sound::Select);
+                } else if let Some(p) = r.open.as_ref().filter(|_| r.file) {
+                    a.sound(Sound::Select);
+                    let f = a.v.full(p);
+                    a.os.reveal(&f);
                 } else if let Some(p) = r.open {
+                    a.sound(Sound::Select);
                     a.open_note(&p, None);
                 } else {
-                    a.copy_text(&r.title, "Copied.");
+                    a.copy_text(&r.title, "it");
                 }
-                a.sound(Sound::Select);
             }
             n if n >= PICK => {
                 let k = (n - PICK) as usize;

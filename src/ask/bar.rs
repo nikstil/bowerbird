@@ -74,9 +74,6 @@ impl View for Bar {
     fn typing(&self) -> bool {
         true
     }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
-    }
     fn draw(&mut self, a: &mut App) {
         let d = a.dpi;
         if !self.s.begun {

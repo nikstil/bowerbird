@@ -71,6 +71,8 @@ pub struct PlanPage {
     grab: Option<Grab>,
     /// Being moved with the keys: which one, and how it was.
     carry: Option<(u32, Slot)>,
+    /// What was moved with the keys last, and when: several presses in a row are one step to take back.
+    moved: Option<(u32, f64)>,
     clicked: (f64, f32, f32),
     /// The page came from this side: another day slides in.
     came: (f64, f32),
@@ -169,14 +171,21 @@ impl PlanPage {
     /// Moves or stretches one of your own.
     fn shift(&mut self, a: &mut App, n: u32, days: i64, from: i32, long: i32) {
         let Some(s) = a.slot(n) else { return a.sound(Sound::End) };
-        let was = s.clone();
-        s.day += days;
-        s.long = (s.long + long).within(5.max(STEP * (long != 0) as i32), DAY_LONG);
-        s.from = (s.from + from).within(0, DAY_LONG - s.long);
-        let (now, title) = (s.clone(), s.title.clone());
-        if now == was {
+        let mut now = s.clone();
+        now.day += days;
+        now.long = (now.long + long).within(5.max(STEP * (long != 0) as i32), DAY_LONG);
+        now.from = (now.from + from).within(0, DAY_LONG - now.long);
+        if now == *s {
             return a.sound(Sound::End);
         }
+        if self.moved.is_none_or(|m| m.0 != n || self.carry.is_none() && a.t - m.1 > 3.0) {
+            a.plan_undo("It's back where it was.");
+        }
+        self.moved = Some((n, a.t));
+        if let Some(s) = a.slot(n) {
+            *s = now.clone();
+        }
+        let title = now.title.clone();
         if long != 0 {
             a.remember_long(&title, now.long);
         }
@@ -237,6 +246,7 @@ impl PlanPage {
                     me(|v, a, p| {
                         if let Some(s) = a.slot(p.n) {
                             v.carry = Some((p.n, s.clone()));
+                            v.moved = None;
                         }
                     }),
                 );
@@ -803,9 +813,6 @@ impl View for PlanPage {
             .collect::<Vec<_>>()
             .join(" | ")
     }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
-    }
     fn changed(&mut self, a: &mut App) {
         if self.begun {
             self.arts.clear();
@@ -991,10 +998,14 @@ impl View for PlanPage {
                 Key::Right => self.shift(a, n, 1, 0, 0),
                 Key::Enter | Key::Space => {
                     self.carry = None;
+                    self.moved = None;
                     a.sound(Sound::Choose);
                 }
                 Key::Esc => {
                     self.carry = None;
+                    if self.moved.take().is_some() {
+                        a.undos.pop();
+                    }
                     if let Some(s) = a.slot(n) {
                         *s = was;
                     }

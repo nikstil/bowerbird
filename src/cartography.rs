@@ -373,6 +373,11 @@ pub struct Studio {
     natural: bool,
     /// Natural look only: a region walled in by ice and storms, and not a whole planet.
     walled: bool,
+    /// It's being painted to become the world's map.
+    saving: bool,
+}
+fn picture_of(lines: &[Line], natural_look: bool, walled: bool, scale: f32) -> Option<Px> {
+    if natural_look { natural(lines, scale, walled) } else { paint(lines, scale) }
 }
 
 impl Studio {
@@ -407,10 +412,11 @@ impl Studio {
     }
     fn undo(&mut self, a: &mut App) {
         self.pending.clear();
+        self.in_painting = 0;
         match self.undone.pop() {
             Some(l) => {
                 self.redone.push(std::mem::replace(&mut self.lines, l));
-                self.stale = true;
+                (self.stale, self.changed_since) = (true, true);
                 self.keep(a);
                 a.sound(Sound::Untick);
             }
@@ -419,6 +425,7 @@ impl Studio {
     }
     fn redo(&mut self, a: &mut App) {
         self.pending.clear();
+        self.in_painting = 0;
         match self.redone.pop() {
             Some(l) => {
                 self.undone.push(std::mem::replace(&mut self.lines, l));
@@ -434,7 +441,7 @@ impl Studio {
         a.sound(Sound::Tick);
     }
     fn picture(&self, scale: f32) -> Option<Px> {
-        if self.natural { natural(&self.lines, scale, self.walled) } else { paint(&self.lines, scale) }
+        picture_of(&self.lines, self.natural, self.walled, scale)
     }
     /// Takes in a finished painting and starts the next, if the drawing has changed since. The last picture stays meanwhile.
     fn repaint(&mut self, a: &mut App) {
@@ -485,18 +492,29 @@ impl Studio {
             a.sound(Sound::End);
             return a.toasts.with("map", "Draw some land first: hold the button down and draw its coast.", Act::None);
         }
-        let Some(bytes) = self.picture(2.0).and_then(|p| jpeg(&p, 0.93)) else {
-            return a.toasts.problem("The map couldn't be painted.");
-        };
-        let Some(file) = a.put_in(&bytes, "Drawn map.jpg", "World") else {
-            return a.toasts.problem("The map couldn't be saved. Is there room on the drive?");
-        };
-        a.v.refresh();
-        if a.set_map(&file) {
-            a.s.add("drew map");
-            a.sound(Sound::Saved);
-            a.toasts.with("map", "That's your world's map now.", act(|a| a.open_map(None)));
+        if std::mem::replace(&mut self.saving, !a.testing) {
+            return;
         }
+        // (At this size it takes a second or two.)
+        let (lines, natural, walled) = (self.lines.clone(), self.natural, self.walled);
+        a.in_background(move || {
+            let bytes = picture_of(&lines, natural, walled, 2.0).and_then(|p| jpeg(&p, 0.93));
+            Box::new(move |a: &mut App| {
+                a.with_view::<Studio, _>(|v, _| v.saving = false);
+                let Some(bytes) = bytes else {
+                    return a.toasts.problem("The map couldn't be painted.");
+                };
+                let Some(file) = a.put_in(&bytes, "Drawn map.jpg", "World") else {
+                    return a.toasts.problem("The map couldn't be saved. Is there room on the drive?");
+                };
+                a.v.refresh();
+                if a.set_map(&file) {
+                    a.s.add("drew map");
+                    a.sound(Sound::Saved);
+                    a.toasts.with("map", "That's your world's map now.", act(|a| a.open_map(None)));
+                }
+            })
+        });
     }
 }
 
@@ -510,9 +528,6 @@ impl App {
 impl View for Studio {
     fn name(&self) -> &'static str {
         "cartography"
-    }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
     }
     fn state(&self) -> String {
         let n = |k: Kind| self.lines.iter().filter(|l| l.kind == k).count();
@@ -690,6 +705,8 @@ impl View for Studio {
         match p.key {
             Key::Char('z') if p.ctrl => self.undo(a),
             Key::Char('y') if p.ctrl => self.redo(a),
+            // The line you're drawing keeps its tool.
+            Key::Char('1'..='9') if p.plain() && self.drawing.is_some() => {}
             Key::Char(c @ '1'..='9') if p.plain() => self.tool(a, c as usize - '1' as usize),
             _ => return false,
         }

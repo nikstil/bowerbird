@@ -76,8 +76,10 @@ pub fn scan(steam: &Path) -> Vec<Game> {
     out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     out
 }
+/// What kind of change, which mod, and how many files.
+type Changes = Vec<(char, String, usize)>;
 /// What changed since: "+" new files, "-" gone files, "~" files now from another mod; counted by mod.
-pub fn changes(before: &List, now: &List) -> Vec<(char, String, usize)> {
+pub fn changes(before: &List, now: &List) -> Changes {
     let mut out: BTreeMap<(char, String), usize> = BTreeMap::new();
     for (f, m) in now {
         match before.get(f) {
@@ -108,15 +110,13 @@ pub struct ModPage {
     on: usize,
     working: Option<mpsc::Receiver<Vec<Game>>>,
     snap: Option<(i64, List)>,
+    /// The mods with how many files each has, and what changed since the snapshot.
+    known: Worked<(usize, Option<i64>, usize), (BTreeMap<String, usize>, Option<Changes>)>,
     body: Body,
 }
 impl ModPage {
     fn look(&mut self, a: &mut App) {
-        let root = if a.testing {
-            a.data.join("steam")
-        } else {
-            PathBuf::from(std::env::var("ProgramFiles(x86)").unwrap_or_else(|_| "C:/Program Files (x86)".into())).join("Steam")
-        };
+        let root = if a.testing { a.data.join("steam") } else { crate::things::steam_root().unwrap_or_default() };
         if a.testing {
             self.games = scan(&root);
             return self.pick(a, 0);
@@ -164,6 +164,7 @@ impl View for ModPage {
         if let Some(g) = self.working.as_ref().and_then(|r| r.try_recv().ok()) {
             self.working = None;
             self.games = g;
+            self.known = Default::default();
             self.pick(a, self.on);
         }
         let (u, w, h, edge) = (a.u, a.g.w, a.g.h, a.edge());
@@ -187,10 +188,15 @@ impl View for ModPage {
         let names: Vec<String> = self.games.iter().map(|g| g.name.clone()).collect();
         y = crate::lore::pages::chips(a, "mod game", edge, y, wide, &names, self.on, PICK, 3);
         let g = &self.games[self.on];
-        let mut mods: BTreeMap<&str, usize> = BTreeMap::new();
-        for m in g.files.values() {
-            *mods.entry(m.as_str()).or_default() += 1;
-        }
+        // (Thousands of files.)
+        let known = self.known.get((self.on, self.snap.as_ref().map(|s| s.0), g.files.len()), || {
+            let mut mods: BTreeMap<String, usize> = BTreeMap::new();
+            for m in g.files.values() {
+                *mods.entry(m.clone()).or_default() += 1;
+            }
+            (mods, self.snap.as_ref().map(|s| changes(&s.1, &g.files)))
+        });
+        let mods = &known.0;
         let head = match &self.snap {
             None => format!(
                 "{} files from {} mods. Take a snapshot while the game works; later you'll see what changed.",
@@ -203,9 +209,8 @@ impl View for ModPage {
         };
         a.g.text(&head, edge, y, font(a.m(13.5, 18.0)).lines(2), wide, QUIET);
         y += a.m(40.0, 52.0);
-        let diff = self.snap.as_ref().map(|s| changes(&s.1, &g.files));
         let mut rows: Vec<(String, String, Colour)> = vec![];
-        if let Some(d) = &diff {
+        if let Some(d) = &known.1 {
             if d.is_empty() {
                 rows.push(("Nothing has changed since the snapshot.".into(), String::new(), accent(1.0)));
             }
@@ -231,7 +236,7 @@ impl View for ModPage {
             let key = id(("mod row", i));
             a.ui.row = 20 + i as u32;
             a.ui.put(&a.g, key, row, Act::None);
-            self.body.at(key, cy - top, each + 4.0 * u);
+            self.body.at(key, cy - top, cy - top + each + 4.0 * u);
             if cy > h || row.bottom() < y - each {
                 continue;
             }

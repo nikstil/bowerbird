@@ -38,6 +38,7 @@ impl App {
             a.s.dirty = true;
             let y = x.clone();
             a.sound(Sound::Untick);
+            a.toasts.with("trash-2", format!("{} is gone. Ctrl+Z brings it back.", x.title), act(|a| a.undo()));
             a.undo_with(format!("{} is back.", x.title), move |a| {
                 a.s.counts_to.push(y.clone());
                 a.s.counts_to.sort_by_key(|c| c.day);

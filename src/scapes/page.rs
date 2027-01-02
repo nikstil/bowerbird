@@ -370,9 +370,6 @@ impl View for Scapes {
     fn name(&self) -> &'static str {
         "scapes"
     }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
-    }
     fn scene(&self, a: &App) -> Option<Src> {
         Some(if a.s.scape.place.is_empty() { Src::Paint("halo", "Soundscapes".into(), Some(3)) } else { place_art(&a.s.scape.place) })
     }
@@ -553,7 +550,8 @@ impl View for Scapes {
                     }
                     a.s.dirty = true;
                     a.with_view::<Scapes, _>(|v, a| v.changed(a));
-                    a.undo_with(format!("“{name}” is gone."), move |a| {
+                    a.toasts.with("trash-2", format!("“{name}” is gone. Ctrl+Z brings it back."), act(|a| a.undo()));
+                    a.undo_with(format!("“{name}” is back."), move |a| {
                         a.s.scape.own = was.clone();
                         a.s.dirty = true;
                         a.with_view::<Scapes, _>(|v, a| v.changed(a));

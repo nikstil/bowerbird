@@ -1,10 +1,21 @@
 //! The tier ladder, spell lab, lineage table, faction web and "pull one thread".
 use super::data::{self, Entry, Table};
-use crate::{app::*, causes, gfx::*, pages::*, sounds::Sound, ui::*, vault::stem, worldly};
+use crate::{
+    app::*,
+    base::{Worked, fold},
+    causes,
+    gfx::*,
+    pages::*,
+    sounds::Sound,
+    ui::*,
+    vault::*,
+    worldly,
+};
 use std::collections::BTreeSet;
 
 const OPEN: u32 = 1000;
-const PICK: u32 = 2000;
+/// (Far above the others: lists in a large world are long.)
+const PICK: u32 = 1_000_000;
 
 fn hint_back() -> Vec<(Cap, &'static str)> {
     vec![(Cap::Open, "Choose"), (Cap::Back, "Back")]
@@ -31,9 +42,106 @@ pub fn chips(a: &mut App, key: &str, x: f32, mut y: f32, wide: f32, list: &[Stri
     }
     y + high + 14.0 * u
 }
+/// The same for a list that can get long. Only as many as fit in three rows stand there, the chosen one among them, and the last one
+/// shows them all, with a search.
+#[allow(clippy::too_many_arguments)]
+pub fn many_chips(
+    a: &mut App,
+    key: &'static str,
+    x: f32,
+    y: f32,
+    wide: f32,
+    list: &[String],
+    on: usize,
+    msg: u32,
+    row: u32,
+    title: &'static str,
+) -> f32 {
+    if list.len() <= 12 {
+        return chips(a, key, x, y, wide, list, on, msg, row);
+    }
+    let (u, high) = (a.u, a.m(32.0, 46.0));
+    let all = format!("All {}…", list.len());
+    // How many fit, with room for the button at the end.
+    let last = a.pill_width(&all, false) + 7.0 * u;
+    let widths = |a: &App, n: usize| a.pill_width(&list[n], false) + 7.0 * u;
+    let fit = |a: &App, from: usize| {
+        let (mut at, mut line, mut n) = (0.0, 0, from);
+        while n < list.len() {
+            let w = widths(a, n);
+            if at + w > wide && at > 0.0 {
+                (at, line) = (0.0, line + 1);
+            }
+            if line > 2 || line == 2 && at + w + last > wide {
+                break;
+            }
+            at += w;
+            n += 1;
+        }
+        n
+    };
+    let mut from = 0;
+    let mut to = fit(a, 0);
+    if to == list.len() {
+        return chips(a, key, x, y, wide, list, on, msg, row);
+    }
+    if on >= to {
+        from = on.saturating_sub(2);
+        to = fit(a, from);
+    }
+    let (mut at, mut y) = (x, y);
+    a.ui.row = row;
+    for (i, label) in list.iter().enumerate().take(to).skip(from) {
+        let bw = a.pill_width(label, false);
+        if at + bw > x + wide && at > x {
+            at = x;
+            y += high + 7.0 * u;
+            a.ui.row += 1;
+        }
+        a.small(id((key, i)), r(at, y, bw, high), label, None, i == on, Act::Tell(msg + i as u32));
+        at += bw + 7.0 * u;
+    }
+    let bw = a.pill_width(&all, false);
+    if at + bw > x + wide && at > x {
+        at = x;
+        y += high + 7.0 * u;
+        a.ui.row += 1;
+    }
+    let names = list.to_vec();
+    a.small(id((key, "all")), r(at, y, bw, high), &all, None, false, act(move |a| a.choose_chip(title, &names, msg)));
+    y + high + 14.0 * u
+}
+impl App {
+    /// All of a long row of choices, with a search. The page that's open hears which one it is.
+    fn choose_chip(&mut self, title: &'static str, names: &[String], msg: u32) {
+        let names = names.to_vec();
+        self.open(
+            crate::boxes::Chooser::new("chips", title, 960.0, (296.0, 52.0), move |_, find| {
+                let words = fold(find);
+                let hit = |n: &&(usize, &String)| words.is_empty() || fold(n.1).contains(&words);
+                let of = |(i, n): (usize, &String)| crate::boxes::Cell {
+                    key: id(("chip", i)),
+                    title: n.clone(),
+                    icon: "circle-dot",
+                    act: act(move |a| {
+                        a.close(false);
+                        a.later.push((Act::Tell(msg + i as u32), false));
+                    }),
+                    ..Default::default()
+                };
+                names.iter().enumerate().collect::<Vec<_>>().iter().filter(hit).take(200).map(|x| of(*x)).collect()
+            })
+            .filter("Search"),
+        );
+    }
+}
 
 /* ---------- The tier ladder ---------- */
 
+/// The table of tiers in the world's notes.
+fn tiers(v: &crate::vault::Vault) -> Option<Table> {
+    data::find_table(v, |t| t.head.first().is_some_and(|h| h.to_lowercase().starts_with("tier")) && t.rows.len() > 2)
+}
 #[derive(Default)]
 pub struct LadderPage {
     read: bool,
@@ -46,7 +154,7 @@ pub struct LadderPage {
 impl LadderPage {
     fn load(&mut self, a: &App) {
         self.read = true;
-        self.table = data::find_table(&a.v, |t| t.head.first().is_some_and(|h| h.to_lowercase().starts_with("tier")) && t.rows.len() > 2);
+        self.table = tiers(&a.v);
         self.people = data::entries(&a.v, "character", "Characters").into_iter().filter(|e| e.tier.is_some()).collect();
     }
 }
@@ -69,6 +177,9 @@ impl View for LadderPage {
     }
     fn key(&mut self, a: &mut App, p: Press) -> bool {
         page_key(a, &mut self.body, p)
+    }
+    fn changed(&mut self, _a: &mut App) {
+        self.read = false;
     }
     fn draw(&mut self, a: &mut App) {
         if !self.read {
@@ -111,7 +222,7 @@ impl View for LadderPage {
             let key = id(("rung", i));
             a.ui.row = 5 + place as u32 * 3;
             a.ui.put(&a.g, key, r(card.x, card.y, card.w, a.m(64.0, 84.0)), Act::Tell(PICK + i as u32));
-            self.body.at(key, card.y - (y - at), each);
+            self.body.at(key, card.y - (y - at), card.y - (y - at) + each);
             let heat = (count - 1 - place) as f32 / (count.max(2) - 1) as f32;
             a.g.block(card, 12.0 * u, white(if a.ui.lit(key) { 0.11 } else { 0.05 }));
             a.g.block(r(card.x, card.y, 6.0 * u, each), 3.0 * u, accent(0.25 + 0.75 * heat));
@@ -230,10 +341,21 @@ pub struct SpellPage {
     density: usize,
     reach: usize,
     body: Body,
+    /// The world's own ladder and stages of burn, until a note changes.
+    ladder: Worked<u64, Option<Table>>,
+    mine: Worked<u64, Vec<(f32, String)>>,
 }
 impl Default for SpellPage {
     fn default() -> Self {
-        SpellPage { vars: 3, fidelity: 5, density: 1, reach: 1, body: Default::default() }
+        SpellPage {
+            vars: 3,
+            fidelity: 5,
+            density: 1,
+            reach: 1,
+            body: Default::default(),
+            ladder: Default::default(),
+            mine: Default::default(),
+        }
     }
 }
 const FIDELITY: [f32; 7] = [0.5, 0.7, 0.8, 0.88, 0.93, 0.97, 0.995];
@@ -261,7 +383,10 @@ impl View for SpellPage {
     }
     fn draw(&mut self, a: &mut App) {
         let (u, w, h, edge) = (a.u, a.g.w, a.g.h, a.edge());
-        let mine = a.v.note(RULES).map(|n| stages_in(&n.text)).filter(|s| !s.is_empty());
+        let stages = self.mine.get(a.v.rev, || {
+            let own = a.v.note(RULES).map(|n| stages_in(&n.text)).filter(|s| !s.is_empty());
+            own.unwrap_or_else(|| STAGES.iter().map(|s| (s.0, s.1.to_string())).collect())
+        });
         let label = if a.v.note(RULES).is_some() { "Open my rules" } else { "Write my own rules" };
         let y = a.page_head("Spell lab", "", vec![(Some("file-text"), label.to_string(), Act::Tell(OPEN))]);
         a.ui.fallback = id(("page button", 0));
@@ -304,18 +429,20 @@ impl View for SpellPage {
         let x = if two { edge + left + 30.0 * u } else { edge };
         let rw = if two { wide - left - 30.0 * u } else { wide };
         let top = if two { y - at } else { cy };
-        let tier = data::find_table(&a.v, |t| t.head.first().is_some_and(|h| h.to_lowercase().starts_with("tier")) && t.rows.len() > 2)
-            .and_then(|t| t.rows.iter().find(|r| data::range(&r[0]).is_some_and(|g| self.vars >= g.0 && self.vars <= g.1)).cloned());
+        let ladder = self.ladder.get(a.v.rev, || tiers(&a.v));
+        let tier = (*ladder)
+            .as_ref()
+            .and_then(|t| t.rows.iter().find(|r| data::range(&r[0]).is_some_and(|g| self.vars >= g.0 && self.vars <= g.1)));
         let card = r(x, top, rw, a.m(330.0, 420.0));
         a.g.block(card, 16.0 * u, night(0.45));
         let tx = card.x + 22.0 * u;
         let room = card.w - 44.0 * u;
-        let rung = tier.as_ref().map_or_else(
+        let rung = tier.map_or_else(
             || format!("Tier {}", self.vars),
             |t| format!("Tier {} · {}", self.vars, t.get(1).map(|s| data::plain(s)).unwrap_or_default()),
         );
         a.g.text(&rung, tx, card.y + 18.0 * u, font(a.m(16.0, 21.0)).weight(700), room, accent(1.0));
-        if let Some(what) = tier.as_ref().and_then(|t| t.get(3).or_else(|| t.get(2))) {
+        if let Some(what) = tier.and_then(|t| t.get(3).or_else(|| t.get(2))) {
             a.g.text(&data::plain(what), tx, card.y + a.m(44.0, 56.0), font(a.m(13.0, 17.0)).lines(3), room, white(0.85));
         }
         let by = card.y + a.m(120.0, 152.0);
@@ -332,7 +459,6 @@ impl View for SpellPage {
         a.g.block(bar, 5.0 * u, white(0.12));
         let hot = rgba(255, (190.0 - burn * 150.0) as u8, 90, 1.0);
         a.g.block(r(bar.x, bar.y, (bar.w * burn).max(6.0 * u), bar.h), 5.0 * u, hot);
-        let stages: Vec<(f32, String)> = mine.unwrap_or_else(|| STAGES.iter().map(|s| (s.0, s.1.to_string())).collect());
         let stage = stages.iter().rev().find(|s| burn >= s.0).map_or("", |s| s.1.as_str());
         a.g.text(&format!("Burn {:.0}%", burn * 100.0), tx, bar.bottom() + 12.0 * u, font(a.m(15.0, 20.0)).weight(700), room, hot);
         a.g.text(stage, tx, bar.bottom() + a.m(36.0, 48.0), font(a.m(13.5, 18.0)).lines(2), room, white(0.92));
@@ -413,6 +539,9 @@ impl View for LineagePage {
     fn key(&mut self, a: &mut App, p: Press) -> bool {
         page_key(a, &mut self.body, p)
     }
+    fn changed(&mut self, _a: &mut App) {
+        self.read = false;
+    }
     fn draw(&mut self, a: &mut App) {
         if !self.read {
             self.load(a);
@@ -435,7 +564,7 @@ impl View for LineagePage {
         let (ts, hs) = (if tiers { 0.07 } else { 0.0 }, if homes { 0.18 } else { 0.0 });
         let cols = [("Name", 0.18), ("Kind", 0.09), ("Tier", ts), ("Home", hs), ("What they are", 0.73 - ts - hs)];
         let mut x = edge;
-        a.ui.row = 4;
+        a.ui.row = 10;
         for (i, (name, share)) in cols.iter().enumerate() {
             let cw = wide * share;
             if cw <= 0.0 {
@@ -468,9 +597,9 @@ impl View for LineagePage {
             let cy = top + i as f32 * (each + 3.0 * u);
             let row = r(edge, cy, wide, each);
             let key = id(("line row", &e.path));
-            a.ui.row = 6 + i as u32;
+            a.ui.row = 20 + i as u32;
             a.ui.put(&a.g, key, row, Act::Tell(OPEN + i as u32));
-            self.body.at(key, cy - top, each + 3.0 * u);
+            self.body.at(key, cy - top, cy - top + each + 3.0 * u);
             if cy > h || row.bottom() < y - each {
                 continue;
             }
@@ -585,6 +714,8 @@ pub fn settle(n: usize, links: &[(usize, usize)]) -> Vec<(f32, f32)> {
 impl WebPage {
     fn load(&mut self, a: &App) {
         self.read = true;
+        let on = self.on.take().and_then(|i| self.nodes.get(i)).map(|n| n.path.clone());
+        let old: Vec<(String, (f32, f32))> = self.nodes.iter().map(|n| n.path.clone()).zip(self.at.iter().copied()).collect();
         self.nodes = data::entries(&a.v, "faction", "Factions");
         if self.people {
             let factions: BTreeSet<String> = self.nodes.iter().map(|n| n.path.clone()).collect();
@@ -612,8 +743,14 @@ impl WebPage {
             paths = self.nodes.iter().map(|n| n.path.clone()).collect();
             self.links = data::links_among(&a.v, &paths);
         }
-        self.at = settle(self.nodes.len(), &self.links);
-        self.on = None;
+        // If it's the same ones as before, they stay where they are, also where you put them.
+        self.at = if old.len() == self.nodes.len() && old.iter().zip(&self.nodes).all(|(o, n)| o.0 == n.path) {
+            old.into_iter().map(|o| o.1).collect()
+        } else {
+            settle(self.nodes.len(), &self.links)
+        };
+        self.drag = None;
+        self.on = on.and_then(|p| self.nodes.iter().position(|n| n.path == p));
     }
     fn near(&self, x: f32, y: f32, d: f32) -> Option<usize> {
         (0..self.at.len())
@@ -662,6 +799,9 @@ impl View for WebPage {
             }
             Mouse::Up(..) => self.drag.take().is_some(),
         }
+    }
+    fn changed(&mut self, _a: &mut App) {
+        self.read = false;
     }
     fn draw(&mut self, a: &mut App) {
         if !self.read {
@@ -864,6 +1004,9 @@ impl View for ThreadPage {
     fn key(&mut self, a: &mut App, p: Press) -> bool {
         page_key(a, &mut self.body, p)
     }
+    fn changed(&mut self, _a: &mut App) {
+        self.read = false;
+    }
     fn draw(&mut self, a: &mut App) {
         if !self.read {
             self.load(a);
@@ -882,7 +1025,7 @@ impl View for ThreadPage {
         }
         let wide = w - edge * 2.0;
         let names: Vec<String> = self.events.iter().map(|e| e.name.clone()).collect();
-        y = chips(a, "thread", edge, y, wide, &names, self.on, PICK, 3);
+        y = many_chips(a, "thread", edge, y, wide, &names, self.on, PICK, 3, "Which event never happened?");
         a.g.text(
             &format!("If {} never happened:", names[self.on.min(names.len() - 1)]),
             edge,
@@ -907,9 +1050,12 @@ impl View for ThreadPage {
             let inset = if l.depth == 9 { 0.0 } else { (l.depth - 1) as f32 * 30.0 * u };
             let row = r(edge + inset, cy, (wide - inset).min(900.0 * u), each);
             let key = id(("loose", &l.path));
+            self.body.at(key, cy - top, cy - top + each + 5.0 * u);
+            if i > 0 && !self.body.near(a, key, cy - top, cy - top + each) {
+                continue;
+            }
             a.ui.row = 20 + i as u32;
             a.ui.put(&a.g, key, row, Act::Tell(OPEN + i as u32));
-            self.body.at(key, cy - top, each + 5.0 * u);
             if cy > h || row.bottom() < y - each {
                 continue;
             }

@@ -46,6 +46,8 @@ struct Eye {
     at: (f32, f32),
     scale: f32,
     room: R,
+    /// You're zooming right now.
+    quick: bool,
 }
 impl Eye {
     fn put(&self, p: (f32, f32)) -> (f32, f32) {
@@ -347,7 +349,13 @@ impl SkyPage {
         a.g.restore();
         // At the head and at the keys below, names fade away with the rest.
         let b = self.area;
-        let eye = Eye { mid: cam.mid, at: cam.at, scale: cam.scale, room: r(0.0, b.y - 6.0 * u, a.g.w, b.h + 18.0 * u) };
+        let eye = Eye {
+            mid: cam.mid,
+            at: cam.at,
+            scale: cam.scale,
+            room: r(0.0, b.y - 6.0 * u, a.g.w, b.h + 18.0 * u),
+            quick: self.zoom != self.to_zoom,
+        };
         a.g.soft_clip(eye.room, [0.0, 22.0 * u, 0.0, 18.0 * u]);
         a.g.save();
         a.g.fade(fresh);
@@ -417,6 +425,7 @@ impl SkyPage {
                 write(a, eye, &ground.tag, &sky.groups[g].name, dim * seen, small);
             }
         }
+        a.g.letters_done();
     }
     /// The name of what's under the mouse, when it's too small to read on the map.
     fn name_hovered(&mut self, a: &mut App, eye: &Eye) {
@@ -468,7 +477,7 @@ impl SkyPage {
         let cam = Cam { mid, at: (b.cx(), b.cy()), scale, time: 0.0, edges: [-10.0, 1.0, b.h + 10.0, 1.0], within: None };
         a.g.map(self.map, &laid.shards, &self.shown, &[], cam);
         let (ground, over) = (self.ground.take(), self.over_ground.take());
-        self.names(a, &Eye { mid, at: cam.at, scale, room: b }, 0.7);
+        self.names(a, &Eye { mid, at: cam.at, scale, room: b, quick: false }, 0.7);
         (self.ground, self.over_ground) = (ground, over);
         self.shown = keep;
     }
@@ -1216,7 +1225,8 @@ fn write(a: &mut App, eye: &Eye, tag: &Tag, text: &str, k: f32, least: f32) {
         return;
     }
     // In steps of a quarter point: every other size is a letter that has to be made from scratch.
-    let px = (px.max(least) * 4.0).round() / 4.0;
+    // (Not for letters from a sheet: those can have any size.)
+    let px = if eye.quick && tag.bow.is_some() { px.max(least) } else { (px.max(least) * 4.0).round() / 4.0 };
     let (q, ink) = (px / BASE, with(tag.ink, (tag.ink[3] * k).min(1.0)));
     let t = font(BASE).weight(tag.heavy).lines(tag.lines);
     if let Some((m, far, mid, low)) = tag.bow {
@@ -1232,7 +1242,7 @@ fn write(a: &mut App, eye: &Eye, tag: &Tag, text: &str, k: f32, least: f32) {
         let Some(text) = no_wider(a, text, t, most) else { return };
         a.g.save();
         a.g.lens(x, y, q);
-        a.g.say_round(&text, t, (0.0, 0.0), far, mid, low, -1.1, ink);
+        a.g.say_round(&text, t, (0.0, 0.0), far, mid, low, -1.1, ink, eye.quick);
         a.g.restore();
         return;
     }

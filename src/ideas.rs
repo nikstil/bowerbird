@@ -223,7 +223,7 @@ pub fn thoughts(text: &str, body: usize) -> Vec<Thought> {
         let mut first = l[from][2..].trim_start();
         if let Some(t) = first.strip_prefix("[ ] ") {
             first = t;
-        } else if first.starts_with('[') && first.chars().nth(2) == Some(']') {
+        } else if first.starts_with('[') && first.chars().nth(2) == Some(']') && first.chars().nth(3).is_none_or(|c| c == ' ') {
             continue;
         } // ticked off already
         let mut t = first.trim().to_string();
@@ -288,9 +288,6 @@ impl View for Sorter {
     }
     fn closing(&self) -> Sound {
         Sound::Back
-    }
-    fn any(&mut self) -> Option<&mut dyn std::any::Any> {
-        Some(self)
     }
     fn changed(&mut self, a: &mut App) {
         let was = self.list.len();

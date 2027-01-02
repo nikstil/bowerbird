@@ -85,6 +85,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 event(Event::Mods(down(VK_CONTROL), down(VK_SHIFT)));
                 event(Event::Wheel(0.0, d));
             }
+            // Alt+F4 closes it, like any window.
+            WM_SYSKEYDOWN if w.0 == VK_F4.0 as usize => tell(Got::PaneShut(which)),
             WM_KEYDOWN | WM_SYSKEYDOWN => {
                 let (ctrl, alt) = (down(VK_CONTROL), down(VK_MENU));
                 if let Some(key) = key_of(w.0 as u32, (l.0 >> 16) as u32 & 0xff, ctrl, alt) {
