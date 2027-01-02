@@ -42,7 +42,7 @@ jobs:
         if: failure()
         run: |
           # On the page of the run, where everyone can read it. The whole log needs a sign-in.
-          said=$(cat target/unit.log target/screens.log 2>/dev/null | grep -aE -A3 '^error|FAILED|FAIL |panicked at|exit code|wrong$' | head -80 | tr -d '\r')
+          said=$(cat target/*.log | grep -aE -A3 '^error|FAILED|FAIL |panicked at|exit code|WRONG$' | head -80 | tr -d '\r' || true)
           said=${said//'%'/%25}
           echo "::error title=What went wrong::${said//$'\n'/%0A}"
       - name: Keep the pictures if something went wrong

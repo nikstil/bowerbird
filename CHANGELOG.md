@@ -29,6 +29,7 @@ Every line of the code was read again, to make it faster and to put right what w
 - Undo said what you had done instead of what it put back.
 - A tile trembled without an end when the mouse rested right on its edge, and a click there could get lost.
 - It starts on computers without the Visual C++ files of Microsoft too.
+- On an edition of Windows without its media parts (N), playing a song or a film ended it. Now it says that Windows can't play them.
 - Photoshop files with a saved selection looked see-through.
 
 ## 3.8

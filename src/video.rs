@@ -111,7 +111,7 @@ impl Player {
     pub unsafe fn open(chip: Option<Chip>, path: &str, silent: bool, line: Line, wake: Arc<dyn Fn() + Send + Sync>) -> Result<Player> {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-            MFStartup(MF_VERSION, MFSTARTUP_LITE)?;
+            crate::song::start_media(MFSTARTUP_LITE)?;
             let made = (|| {
                 let told: IMFMediaEngineNotify = Told { line: line.clone(), wake }.into();
                 let mut with = None;
@@ -1168,7 +1168,7 @@ pub fn make(path: &str, w: u32, h: u32, secs: u32) -> Result<()> {
     unsafe {
         const RATE: u32 = 30;
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        MFStartup(MF_VERSION, MFSTARTUP_FULL)?;
+        crate::song::start_media(MFSTARTUP_FULL)?;
         let made = (|| {
             let to = MFCreateSinkWriterFromURL(&HSTRING::from(path), None, None)?;
             let pair = |a: u32, b: u32| (a as u64) << 32 | b as u64;

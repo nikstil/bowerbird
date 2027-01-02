@@ -673,6 +673,8 @@ unsafe fn chip_for(screen: windows::Win32::Graphics::Gdi::HMONITOR, strong: bool
     }
 }
 
+/// The tests can draw as on a computer without a graphics chip: the processor does all of it.
+pub static NO_CHIP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// The graphics chip, awake. Its driver takes longer than everything else at the start together, so another thread wakes it.
 pub struct Awake {
     d3d: ID3D11Device,
@@ -695,6 +697,9 @@ impl Awake {
             for kind in [D3D_DRIVER_TYPE_UNKNOWN, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP] {
                 let chip = chip.as_ref().filter(|_| kind == D3D_DRIVER_TYPE_UNKNOWN);
                 if kind == D3D_DRIVER_TYPE_UNKNOWN && chip.is_none() {
+                    continue;
+                }
+                if kind != D3D_DRIVER_TYPE_WARP && NO_CHIP.load(std::sync::atomic::Ordering::Relaxed) {
                     continue;
                 }
                 // Without threads of its own NVIDIA's driver does the same work with a third less, and a picture is ready just as soon:

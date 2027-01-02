@@ -1487,8 +1487,10 @@ pub fn run(vault: &Path, data: &Path, w: u32, h: u32, steps: &str, look: bool) -
         let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
     }
     crate::world::seed(7);
-    // BB_CHIP=strong: on the faster chip, which leaves the one that shows the desktop alone.
-    let strong = std::env::var("BB_CHIP").is_ok_and(|c| c == "strong");
+    // BB_CHIP=strong: on the faster chip, which leaves the one that shows the desktop alone. BB_CHIP=none: without any.
+    let chip = std::env::var("BB_CHIP").unwrap_or_default();
+    let strong = chip == "strong";
+    crate::gfx::NO_CHIP.store(chip == "none", std::sync::atomic::Ordering::Relaxed);
     let mut g = Gfx::new(Awake::wake(None, strong).unwrap()).unwrap();
     g.log = true;
     g.off_screen(w, h).unwrap();

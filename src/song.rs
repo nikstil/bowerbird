@@ -3,7 +3,7 @@ use crate::base::Within;
 use std::{
     collections::VecDeque,
     path::{Path, PathBuf},
-    sync::mpsc,
+    sync::{LazyLock, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -13,10 +13,26 @@ use windows::{
             Audio::{WAVEFORMATEX, XAudio2::*},
             MediaFoundation::*,
         },
-        System::Com::*,
+        System::{
+            Com::*,
+            LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW},
+        },
     },
     core::*,
 };
+
+/// Whether Windows has all these parts of itself.
+fn there(parts: &[&str]) -> bool {
+    parts.iter().all(|p| unsafe { LoadLibraryExW(&HSTRING::from(*p), None, LOAD_LIBRARY_SEARCH_SYSTEM32) }.is_ok())
+}
+/// Starts the parts of Windows that read songs and films. Some editions (N) come without them, and calling them there would end the app.
+pub unsafe fn start_media(how: u32) -> Result<()> {
+    static THERE: LazyLock<bool> = LazyLock::new(|| there(&["mfplat.dll", "mfreadwrite.dll"]));
+    if !*THERE {
+        return Err(Error::new(windows::Win32::Foundation::E_NOTIMPL, "this edition of Windows comes without its media parts"));
+    }
+    unsafe { MFStartup(MF_VERSION, how) }
+}
 
 const AUDIO: u32 = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
 /// A music file that gives its samples bit by bit, 16 bits each.
@@ -70,7 +86,7 @@ impl File {
 pub fn samples(p: &Path) -> Option<Vec<u8>> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        MFStartup(MF_VERSION, MFSTARTUP_LITE).ok()?;
+        start_media(MFSTARTUP_LITE).ok()?;
         let all = (|| {
             let f = File::open(p).ok()?;
             let most = f.rate as usize * f.ways as usize * 2 * 12;
@@ -155,7 +171,7 @@ impl Songs {
             self.send = Some(s);
             let _ = thread::Builder::new().name("song".into()).spawn(move || unsafe {
                 let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-                if MFStartup(MF_VERSION, MFSTARTUP_LITE).is_ok() {
+                if start_media(MFSTARTUP_LITE).is_ok() {
                     let _ = run(r);
                     let _ = MFShutdown();
                 }
@@ -325,16 +341,27 @@ mod tests {
         s.want(None);
     }
     #[test]
+    fn a_missing_part_of_windows_is_noticed() {
+        assert!(there(&["kernel32.dll"]));
+        assert!(!there(&["kernel32.dll", "no-such-part-of-windows.dll"]));
+    }
+    #[test]
     fn a_song_keeps_going_without_being_heard() {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-            MFStartup(MF_VERSION, MFSTARTUP_LITE).unwrap();
+            let song = PathBuf::from(r"C:\Windows\Media\tada.wav");
+            if start_media(MFSTARTUP_LITE).is_err() || !song.exists() {
+                return println!("Windows has no media parts here: not tried");
+            }
             let mut e = None;
             XAudio2CreateWithVersionInfo(&mut e, 0, XAUDIO2_DEFAULT_PROCESSOR, 0x0A000000).unwrap();
             let e = e.unwrap();
             let mut m = None;
-            e.CreateMasteringVoice(&mut m, 2, 0, 0, PCWSTR::null(), None, windows::Win32::Media::Audio::AudioCategory_GameMedia).unwrap();
-            let mut p = Playing::new(&e, PathBuf::from(r"C:\Windows\Media\tada.wav"), 0.0).unwrap();
+            let to = windows::Win32::Media::Audio::AudioCategory_GameMedia;
+            if e.CreateMasteringVoice(&mut m, 2, 0, 0, PCWSTR::null(), None, to).is_err() {
+                return println!("there's nothing here to hear it with: not tried");
+            }
+            let mut p = Playing::new(&e, song, 0.0).unwrap();
             p.fill();
             let ready: usize = p.held.iter().map(|b| b.len()).sum();
             assert!(ready >= 700_000, "{ready}");
