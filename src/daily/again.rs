@@ -165,7 +165,7 @@ pub fn written(text: &str, now: i64) -> Option<String> {
     let rest = format!("{} {}", text[..at.start].trim_end(), text[at.end..].trim_start());
     let said = due_said(rest.trim(), now);
     let day = said.as_ref().map_or(today, |s| s.due.at.div_euclid(DAY));
-    let time = said.as_ref().filter(|s| s.due.timed).map_or(String::new(), |s| format!(" {}", clock(s.due.at)));
+    let time = said.as_ref().filter(|s| s.due.timed).map_or(String::new(), |s| format!(" {}", hours(s.due.at)));
     let label = said.as_ref().map_or(rest.trim(), |s| s.label.trim()).trim_end_matches([',', ' ', '.']);
     let words = small_first(&text[at]);
     let label = if label.is_empty() { capital(&words) } else { format!("{label} {words}") };
@@ -200,7 +200,7 @@ pub fn next_text(text: &str, now: i64) -> Option<(String, i64)> {
     let said = due_said(text, now)?;
     let label = said.label.trim().trim_end_matches(',').to_string();
     let next = rule.next(said.due.at.div_euclid(DAY), today);
-    let time = if said.due.timed { format!(" {}", clock(said.due.at)) } else { String::new() };
+    let time = if said.due.timed { format!(" {}", hours(said.due.at)) } else { String::new() };
     Some((format!("{label}, due {}{time}", day_words(next)), next))
 }
 

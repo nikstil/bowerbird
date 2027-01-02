@@ -405,7 +405,7 @@ impl App {
     pub fn due_on(&mut self, t: &Todo, day: i64) {
         let to = day * DAY + t.due.filter(|d| d.timed).map_or(DAY - 1, |d| d.at.rem_euclid(DAY));
         let when =
-            if t.due.is_some_and(|d| d.timed) { format!("{} {}", said_date(to, self.now), clock(to)) } else { said_date(to, self.now) };
+            if t.due.is_some_and(|d| d.timed) { format!("{} {}", said_date(to, self.now), hours(to)) } else { said_date(to, self.now) };
         let bare = without_date(&t.text, self.now);
         let new = format!("{bare}, due {when}");
         if self.rewrite_todo(t, Some(&new)) {
@@ -557,7 +557,7 @@ impl App {
             return Err(format!("There's already a {what} called {name}."));
         }
         let text = self.v.note(&format!("Templates/{template}.md")).map_or(fallback.to_string(), |n| n.text.clone());
-        let text = work(text).replace("{{date}}", &iso(self.now)).replace("{{time}}", &clock(self.now)).replace("{{title}}", name);
+        let text = work(text).replace("{{date}}", &iso(self.now)).replace("{{time}}", &hours(self.now)).replace("{{title}}", name);
         self.v.create(&path, text.as_bytes()).map_err(|e| format!("That didn't work: {}.", why(&e)))?;
         self.done(format!("{name} is in the Recycle Bin."), Undo::Made(path.clone()));
         Ok(path)

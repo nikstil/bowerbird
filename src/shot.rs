@@ -1490,6 +1490,8 @@ pub fn run(vault: &Path, data: &Path, w: u32, h: u32, steps: &str, look: bool) -
     // BB_CHIP=strong: on the faster chip, which leaves the one that shows the desktop alone. BB_CHIP=none: without any.
     let chip = std::env::var("BB_CHIP").unwrap_or_default();
     let strong = chip == "strong";
+    // BB_CLOCK=12: as somebody with a 12-hour clock sees it.
+    crate::base::TWELVE.store(std::env::var("BB_CLOCK").is_ok_and(|c| c == "12"), std::sync::atomic::Ordering::Relaxed);
     crate::gfx::NO_CHIP.store(chip == "none", std::sync::atomic::Ordering::Relaxed);
     let mut g = Gfx::new(Awake::wake(None, strong).unwrap()).unwrap();
     g.log = true;

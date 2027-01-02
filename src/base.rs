@@ -147,7 +147,14 @@ pub fn offset() -> i64 {
     let (a, b) = unsafe { (GetLocalTime(), GetSystemTime()) };
     ((secs(a) - secs(b)) as f64 / 900.0).round() as i64 * 900
 }
-/// A time on the clock, the way Windows is set to show it.
+/// The tests can look at the app as somebody with a 12-hour clock sees it.
+pub static TWELVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// A time as it's written into notes: "19:00". It's the same whichever way Windows shows the time, so that every computer reads it.
+pub fn hours(t: i64) -> String {
+    let s = t.rem_euclid(DAY);
+    format!("{:02}:{:02}", s / 3600, s / 60 % 60)
+}
+/// A time on the clock, the way Windows is set to show it. Only to look at: notes get `hours`.
 pub fn clock(t: i64) -> String {
     let (y, m, d) = civil(t);
     let s = SYSTEMTIME {
@@ -159,7 +166,8 @@ pub fn clock(t: i64) -> String {
         ..Default::default()
     };
     let mut out = [0u16; 40];
-    let n = unsafe { GetTimeFormatEx(PCWSTR::null(), TIME_NOSECONDS, Some(&s), PCWSTR::null(), Some(&mut out)) };
+    let way = if TWELVE.load(Ordering::Relaxed) { windows::core::w!("en-US") } else { PCWSTR::null() };
+    let n = unsafe { GetTimeFormatEx(way, TIME_NOSECONDS, Some(&s), PCWSTR::null(), Some(&mut out)) };
     String::from_utf16_lossy(&out[..(n.max(1) - 1) as usize])
 }
 /// "Thursday 24 December"
@@ -209,14 +217,14 @@ pub enum Level {
 }
 
 const MONTH: &str = r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)";
-/// Due dates as you'd write them: "due 15 Jan", "due 3 Jan 2027 22:00", "due Jan 15", "due 15/1", "due 2027-01-15".
+/// Due dates as you'd write them: "due 15 Jan", "due 3 Jan 2027 22:00", "due 3 Jan 10:00 PM", "due Jan 15", "due 15/1", "due 2027-01-15".
 static DUE: LazyLock<[Regex; 4]> = LazyLock::new(|| {
     let start = r"\bdue:?\s+(?:on\s+)?(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?,?\s+)?";
     let (day, month, year, time) = (
         r"(?<d>\d{1,2})(?:st|nd|rd|th)?",
         format!(r"(?<m>{MONTH})\b\.?"),
         r"(?:,?\s+(?<y>\d{4}))?",
-        r"(?:,?\s+(?:at\s+)?(?<h>\d{1,2})[:.](?<min>\d{2}))?",
+        r"(?:,?\s+(?:at\s+)?(?<h>\d{1,2})[:.](?<min>\d{2})(?:\s*(?<half>am|pm)\b)?)?",
     );
     [
         format!(r"(?i){start}{day}\s+(?:of\s+)?{month}{year}{time}"),
@@ -243,7 +251,14 @@ pub fn due_in(text: &str, now: i64) -> Option<(Due, String)> {
     let all = g.get(0)?;
     let label = if text[all.end()..].chars().count() <= 1 { trim_end(&text[..all.start()]) } else { "" };
     let (d, m) = (num(&g, "d")?, month_of(g.name("m")?.as_str()));
-    let time = num(&g, "h").map(|h| (h, num(&g, "min").unwrap_or(0)));
+    let half = g.name("half").map(|p| p.as_str().to_lowercase());
+    let time = num(&g, "h").map(|h| {
+        let h = match &half {
+            Some(p) if (1..=12).contains(&h) => h % 12 + if p == "pm" { 12 } else { 0 },
+            _ => h,
+        };
+        (h, num(&g, "min").unwrap_or(0))
+    });
     let year = civil(now).0;
     let said = num(&g, "y");
     if !(1..=12).contains(&m) || !(1..=31).contains(&d) || time.is_some_and(|(h, m)| h > 23 || m > 59) {
@@ -719,6 +734,18 @@ mod tests {
         let now = t("2026-12-24 10:00");
         due_said(s, now).map(|d| format!("{}|{}", d.text, d.label))
     } // a Thursday
+    #[test]
+    fn a_twelve_hour_clock_is_understood() {
+        let now = t("2026-12-24 10:00");
+        let at = |s: &str| due_in(s, now).map(|(d, label)| (stamp(d.at), d.timed, label));
+        let want = |s: &str| Some((s.to_string(), true, "Call mum".to_string()));
+        assert_eq!(at("Call mum, due 28 Dec 2026 6:00 PM"), want("2026-12-28 18.00"));
+        assert_eq!(at("Call mum, due 28 Dec 12:05 am"), want("2026-12-28 00.05"));
+        assert_eq!(at("Call mum, due Dec 28, 12:30pm"), want("2026-12-28 12.30"));
+        assert_eq!(at("Call mum, due 28 Dec 18:00"), want("2026-12-28 18.00"));
+        assert_eq!(hours(t("2026-12-28 18:00")), "18:00");
+        assert_eq!(hours(t("2026-12-28 07:05")), "07:05");
+    }
     #[test]
     fn on_a_day() {
         let now = days_from(2026, 12, 24) * DAY + 13 * 3600;

@@ -30,6 +30,7 @@ Every line of the code was read again, to make it faster and to put right what w
 - A tile trembled without an end when the mouse rested right on its edge, and a click there could get lost.
 - It starts on computers without the Visual C++ files of Microsoft too.
 - On an edition of Windows without its media parts (N), playing a song or a film ended it. Now it says that Windows can't play them.
+- With a 12-hour clock, a to-do that you moved or that comes back got a time such as "6:00 PM", and it was read as six in the morning. Notes get "18:00" now, and "6:00 PM" is understood as well.
 - Photoshop files with a saved selection looked see-through.
 
 ## 3.8

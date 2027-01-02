@@ -790,10 +790,9 @@ mod tests {
         let p = Places { app: d.join("app"), menu: d.join("menu"), key: None };
         let to = install(&d.join("x.exe"), &p).unwrap();
         assert!(to.exists() && d.join("menu/Bowerbird.lnk").exists());
-        assert_eq!(
-            crate::win::shortcut(&d.join("menu/Bowerbird.lnk").to_string_lossy()).map(|s| s.0.to_lowercase()),
-            Some(to.to_string_lossy().to_lowercase())
-        );
+        // Compared as files: a folder can have a second, short name, such as RUNNER~1.
+        let leads = crate::win::shortcut(&d.join("menu/Bowerbird.lnk").to_string_lossy()).unwrap().0;
+        assert_eq!(fs::canonicalize(leads).unwrap(), fs::canonicalize(&to).unwrap());
         uninstall(&p);
         assert!(!d.join("menu/Bowerbird.lnk").exists() && to.exists(), "the program itself goes afterwards");
         let _ = fs::remove_dir_all(&d);
